@@ -113,7 +113,9 @@ describe('non-invasive mounter & independent vault', () => {
     const parsedOut = JSON.parse(out);
     expect(parsedOut.restored).toBe(2);
     expect(fs.lstatSync(path.join(configSkillsDir, 'real-skill')).isSymbolicLink()).toBe(true);
-    expect(fs.readlinkSync(path.join(configSkillsDir, 'real-skill'))).toBe(entityDir);
+    expect(path.resolve(fs.readlinkSync(path.join(configSkillsDir, 'real-skill')))).toBe(
+      path.resolve(entityDir),
+    );
     expect(fs.existsSync(path.join(configSkillsDir, 'local-only', 'SKILL.md'))).toBe(true);
 
     // Also test programmatic rollback on a fresh migration
