@@ -32,6 +32,18 @@ export type MountMode =
 
 export type SkillScope = 'global' | 'workspace';
 
+export type SkillPermission = 'read' | 'write' | 'shell' | 'network' | 'browser';
+
+export type SkillKind = 'skill' | 'rule' | 'command';
+
+export interface SkillCopyVariant {
+  tool: AiToolId;
+  path: string;
+  contentHash: string;
+  mtimeMs: number;
+  byteSize: number;
+}
+
 export interface SourceRef {
   tool: AiToolId;
   scope: 'global' | 'workspace' | 'plugin-inner' | 'custom';
@@ -69,6 +81,10 @@ export interface SkillRecord {
   installedAtMs: number;
   mtimeMs: number;
   category: string;
+  contentHash?: string;
+  permissions?: SkillPermission[];
+  divergentCopies?: SkillCopyVariant[];
+  kind?: SkillKind;
 }
 
 export type AuditIssueCode =
@@ -142,6 +158,7 @@ export interface PresetConfig {
   description: string;
   scope: SkillScope;
   skillIds: string[];
+  autoSignals?: string[];
   updatedAt: string;
 }
 
@@ -288,5 +305,151 @@ export interface EvalRunReport {
   mode: EvalMode;
   model?: string;
   results: EvalSkillResult[];
+}
+
+// --- v2.0: Telemetry, Diff, Optimizer, Auto-Pilot, Hub Sync & Lockfile ---
+
+export interface SkillTelemetryEntry {
+  skillId: string;
+  skillName: string;
+  borrowCount: number;
+  mountCount: number;
+  lastUsedAt: string;
+  estTokensSaved: number;
+}
+
+export interface TelemetryData {
+  version: 1;
+  entries: Record<string, SkillTelemetryEntry>;
+}
+
+export interface ColdSkillItem {
+  skillId: string;
+  name: string;
+  estimatedTokens: number;
+  daysInactive: number;
+  mountMode: MountMode;
+  useCount: number;
+}
+
+export interface DiffLine {
+  type: 'same' | 'add' | 'del';
+  line: string;
+}
+
+export interface OptimizationCandidate {
+  skillId: string;
+  skillName: string;
+  originalDescription: string;
+  optimizedDescription: string;
+  tokensBefore: number;
+  tokensAfter: number;
+  tokenDelta: number;
+  f1Before: number;
+  f1After: number;
+  precisionBefore: number;
+  precisionAfter: number;
+  overlapBefore: number;
+  overlapAfter: number;
+  competitorNames: string[];
+}
+
+export interface AutoPilotConfig {
+  enabled: boolean;
+  rules: Array<{
+    id: string;
+    signals: string[];
+    presetId: string;
+    presetName?: string;
+  }>;
+  lastTriggeredWorkspace?: string;
+  lastTriggeredPresetId?: string;
+  lastTriggeredAt?: string;
+}
+
+export type SyncTargetTool =
+  | 'claude'
+  | 'cursor'
+  | 'codex'
+  | 'windsurf'
+  | 'opencode'
+  | 'gemini-cli';
+
+export interface HubInstallPreview {
+  sourceUrl: string;
+  suggestedName: string;
+  description: string;
+  content: string;
+  contentHash: string;
+  estimatedTokens: number;
+  permissions: SkillPermission[];
+  issues: AuditIssue[];
+  blockedHighRisk: boolean;
+}
+
+export interface HubSyncRecord {
+  id: string;
+  skillId: string;
+  skillName: string;
+  sourceDir: string;
+  targetTool: SyncTargetTool;
+  targetPath: string;
+  mode: 'symlink' | 'copy';
+  syncedAt: string;
+}
+
+export interface HubState {
+  version: 1;
+  installedFromUrl: Array<{
+    name: string;
+    sourceUrl: string;
+    localDir: string;
+    contentHash: string;
+    installedAt: string;
+  }>;
+  syncRecords: HubSyncRecord[];
+}
+
+export interface LockfileSkillEntry {
+  name: string;
+  canonicalId: string;
+  sourceTool: string;
+  sha256: string;
+  estimatedTokens: number;
+  permissions: SkillPermission[];
+  highRisk: boolean;
+}
+
+export interface LockfileSchema {
+  version: 1;
+  generatedAt: string;
+  budgetLimitTokens: number;
+  totalEstimatedTokens: number;
+  skills: LockfileSkillEntry[];
+}
+
+export interface LockfileCheckResult {
+  passed: boolean;
+  lockfilePath: string;
+  totalEstimatedTokens: number;
+  budgetLimitTokens: number;
+  missing: string[];
+  hashMismatch: Array<{ name: string; expected: string; actual: string }>;
+  highRiskBlocked: string[];
+  budgetExceeded: boolean;
+}
+
+export interface SkillPackSchema {
+  version: 1;
+  name: string;
+  scope: SkillScope;
+  autoSignals?: string[];
+  exportedAt: string;
+  skills: Array<{
+    name: string;
+    canonicalId: string;
+    sourceTool: string;
+    sha256?: string;
+  }>;
 }
 

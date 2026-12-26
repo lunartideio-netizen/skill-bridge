@@ -5,21 +5,20 @@ import {
   applyDocumentTheme,
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
-import { SkillBridgeApp, type HubData } from './App.js';
-import { detectLocale, type Locale } from './i18n.js';
+import { SkillBridgeApp } from './App.js';
+import type { HubData } from './types.js';
 import './styles.css';
 
-const mcpApp = new App({ name: 'Skill Bridge', version: '1.0.0' }, {});
+const mcpApp = new App({ name: 'Skill Bridge', version: '2.0.0' }, {});
 
 function Bootstrap() {
   const [hub, setHub] = useState<HubData | null>(null);
-  const [locale, setLocale] = useState<Locale>(() => detectLocale());
-  const [canMessage, setCanMessage] = useState(false);
+  const [hostLocale, setHostLocale] = useState<string | undefined>(undefined);
+  const [hostTheme, setHostTheme] = useState<string | undefined>(undefined);
 
   useEffect(() => {
     let mounted = true;
 
-    // Register handlers BEFORE connect() so no host notification is missed
     mcpApp.ontoolresult = (result) => {
       if (!mounted) return;
       const sc = result.structuredContent as unknown;
@@ -30,9 +29,12 @@ function Bootstrap() {
 
     mcpApp.onhostcontextchanged = (ctx) => {
       if (!mounted) return;
-      if (ctx.theme) applyDocumentTheme(ctx.theme);
+      if (ctx.theme) {
+        applyDocumentTheme(ctx.theme);
+        setHostTheme(ctx.theme);
+      }
       if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
-      if (ctx.locale) setLocale(detectLocale(ctx.locale));
+      if (ctx.locale) setHostLocale(ctx.locale);
     };
 
     void (async () => {
@@ -40,13 +42,13 @@ function Bootstrap() {
         await mcpApp.connect();
         if (!mounted) return;
         const ctx = mcpApp.getHostContext();
-        if (ctx?.theme) applyDocumentTheme(ctx.theme);
+        if (ctx?.theme) {
+          applyDocumentTheme(ctx.theme);
+          setHostTheme(ctx.theme);
+        }
         if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
-        if (ctx?.locale) setLocale(detectLocale(ctx.locale));
-        const caps = mcpApp.getHostCapabilities() as Record<string, unknown> | undefined;
-        setCanMessage(Boolean(caps?.['message']));
+        if (ctx?.locale) setHostLocale(ctx.locale);
 
-        // If opened directly via entrypoint and toolresult hasn't populated yet, pull data
         setHub((cur) => {
           if (!cur) {
             void mcpApp
@@ -73,11 +75,9 @@ function Bootstrap() {
   return (
     <SkillBridgeApp
       app={mcpApp}
-      hub={hub}
-      onUpdateHub={setHub}
-      locale={locale}
-      onToggleLocale={() => setLocale((l) => (l === 'zh' ? 'en' : 'zh'))}
-      canMessage={canMessage}
+      initialData={hub}
+      hostLocale={hostLocale}
+      hostTheme={hostTheme}
     />
   );
 }

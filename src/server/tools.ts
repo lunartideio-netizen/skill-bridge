@@ -29,7 +29,23 @@ import {
 } from '../core/vault.js';
 import { SkillEvaluator } from '../core/evaluator.js';
 import { safeReadText } from '../core/fs-safe.js';
-import type { EvalMode } from '../core/types.js';
+import type { AutoPilotConfig, EvalMode, SkillPackSchema, SyncTargetTool } from '../core/types.js';
+import { TelemetryStore } from '../core/telemetry.js';
+import { AutoPilotStore } from '../core/autopilot.js';
+import { SkillHubSync } from '../core/hub-sync.js';
+import {
+  applyOptimizedDescriptionNonInvasive,
+  generateOptimizationCandidate,
+} from '../core/optimizer.js';
+import { computeLineDiff } from '../core/diff.js';
+import {
+  buildLockfile,
+  exportSkillPack,
+  resolveSkillPackImport,
+  verifyLockfile,
+  writeLockfile,
+} from '../core/lockfile.js';
+import { SkillDirectoryWatcher } from './watcher.js';
 
 export const APP_RESOURCE_URI = 'ui://skill-bridge/app.html';
 
@@ -69,6 +85,12 @@ export interface CompactSkillSummary {
   installedAtMs: number;
   installedAt: string;
   updatedAt: string;
+  permissions: string[];
+  kind: string;
+  useCount: number;
+  lastUsedAt: string;
+  divergentCount: number;
+  contentHash: string;
 }
 
 export class SkillBridgeService {
@@ -78,6 +100,10 @@ export class SkillBridgeService {
   readonly env: NodeJS.ProcessEnv;
   readonly mounter: SkillMounter;
   readonly evaluator: SkillEvaluator;
+  readonly telemetry: TelemetryStore;
+  readonly autopilot: AutoPilotStore;
+  readonly hubSync: SkillHubSync;
+  readonly watcher: SkillDirectoryWatcher;
 
   private defaultWorkspace: string | null;
   private cachedScan: ScanResult | null = null;
@@ -98,6 +124,12 @@ export class SkillBridgeService {
     this.evaluator = new SkillEvaluator({
       dataDir: this.dataDir,
       adaptedRoot: this.mounter.getAdaptedRoot(),
+    });
+    this.telemetry = new TelemetryStore(this.homeDir);
+    this.autopilot = new AutoPilotStore(this.homeDir);
+    this.hubSync = new SkillHubSync(this.homeDir);
+    this.watcher = new SkillDirectoryWatcher(() => {
+      this.invalidateCache();
     });
   }
 
@@ -144,6 +176,9 @@ export class SkillBridgeService {
     this.cachedScan = scan;
     this.cachedAudit = audit;
     this.lastScanAt = now;
+    if (this.watcher.getStatus().watchingCount === 0 && scan.diagnostics.scannedRoots.length > 0) {
+      this.watcher.watchRoots(scan.diagnostics.scannedRoots);
+    }
     return { scan, audit };
   }
 
@@ -167,12 +202,14 @@ export class SkillBridgeService {
       }
       arr.push(iss);
     }
+    const usage = this.telemetry.getUsageMap();
 
     return skills.map((s) => {
       const list = issuesBySkill.get(s.canonicalId) ?? [];
       const hasCrit = list.some((i) => i.code === 'SECURITY_HIGH');
       const hasWarn = list.some((i) => i.severity === 'warn' || i.severity === 'error');
       const tools = Array.from(new Set(s.sourceRefs.map((r) => r.tool)));
+      const u = usage[s.canonicalId];
       return {
         id: s.canonicalId,
         name: s.name,
@@ -193,6 +230,12 @@ export class SkillBridgeService {
         installedAtMs: s.installedAtMs,
         installedAt: s.installedAtMs > 0 ? new Date(s.installedAtMs).toISOString().slice(0, 10) : '',
         updatedAt: s.mtimeMs > 0 ? new Date(s.mtimeMs).toISOString().slice(0, 10) : '',
+        permissions: s.permissions ?? ['read'],
+        kind: s.kind ?? 'skill',
+        useCount: u ? u.borrowCount + u.mountCount : 0,
+        lastUsedAt: u?.lastUsedAt ? u.lastUsedAt.slice(0, 10) : '',
+        divergentCount: s.divergentCopies?.length ?? 0,
+        contentHash: s.contentHash?.slice(0, 12) ?? '',
       };
     });
   }
@@ -269,6 +312,11 @@ export class SkillBridgeService {
       evalEnv: this.evaluator.probeEnv(),
       evalHistory: this.evaluator.listHistory(10),
       tokenProbes: this.evaluator.listTokenProbes(10),
+      coldSkills: this.telemetry.findColdSkills(scan.skills, 30).slice(0, 40),
+      autopilot: this.autopilot.load(),
+      autopilotMatch: this.autopilot.matchPreset(rec.workspaceSignals, state.presets),
+      hubSyncState: this.hubSync.loadState(),
+      watcher: this.watcher.getStatus(),
       skills: compactSkills,
     };
   }
@@ -421,6 +469,7 @@ export function getToolDefinitions(): ToolDefinition[] {
           description: { type: 'string' },
           scope: { type: 'string', enum: ['global', 'workspace'] },
           skillIds: { type: 'array', items: { type: 'string' } },
+          autoSignals: { type: 'array', items: { type: 'string' } },
         },
         required: ['id', 'name', 'scope', 'skillIds'],
       },
@@ -552,6 +601,182 @@ export function getToolDefinitions(): ToolDefinition[] {
       },
       _meta: APP_ONLY,
     },
+    {
+      name: 'app_optimize_description',
+      description: 'Generate compressed/disambiguated description candidate with L2 routing before/after metrics.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          skillId: { type: 'string' },
+          workspacePath: { type: 'string' },
+        },
+        required: ['skillId'],
+      },
+      _meta: APP_ONLY,
+    },
+    {
+      name: 'app_apply_optimization',
+      description: 'Write optimized description into Skill Bridge adapted layer (non-invasive).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          skillId: { type: 'string' },
+          optimizedDescription: { type: 'string' },
+          workspacePath: { type: 'string' },
+        },
+        required: ['skillId', 'optimizedDescription'],
+      },
+      _meta: APP_ONLY,
+    },
+    {
+      name: 'app_get_diff',
+      description: 'Compute line diff between a skill and a divergent physical copy.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          skillId: { type: 'string' },
+          otherPath: { type: 'string' },
+          workspacePath: { type: 'string' },
+        },
+        required: ['skillId', 'otherPath'],
+      },
+      _meta: APP_ONLY,
+    },
+    {
+      name: 'app_demote_cold_skills',
+      description: 'Unmount cold/unused managed skills or archive cold native skills.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          skillIds: { type: 'array', items: { type: 'string' } },
+          scope: { type: 'string', enum: ['global', 'workspace'] },
+          workspacePath: { type: 'string' },
+        },
+        required: ['skillIds'],
+      },
+      _meta: APP_ONLY,
+    },
+    {
+      name: 'app_autopilot_config',
+      description: 'Update Auto-Pilot enabled state and signal-to-preset rules.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          enabled: { type: 'boolean' },
+          rules: { type: 'array', items: { type: 'object' } },
+          applyNow: { type: 'boolean' },
+          workspacePath: { type: 'string' },
+        },
+      },
+      _meta: APP_ONLY,
+    },
+    {
+      name: 'app_hub_preview_url',
+      description: 'Fetch and security-audit a remote GitHub/HTTPS SKILL.md before installing.',
+      inputSchema: {
+        type: 'object',
+        properties: { url: { type: 'string' } },
+        required: ['url'],
+      },
+      _meta: APP_ONLY,
+    },
+    {
+      name: 'app_hub_install_url',
+      description: 'Install a remote skill into unified Vault Hub and optionally sync to selected AI tools.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          url: { type: 'string' },
+          customName: { type: 'string' },
+          allowHighRisk: { type: 'boolean' },
+          syncTargets: { type: 'array', items: { type: 'string' } },
+          workspacePath: { type: 'string' },
+        },
+        required: ['url'],
+      },
+      _meta: APP_ONLY,
+    },
+    {
+      name: 'app_hub_sync_skill',
+      description: 'Sync a discovered skill to selected external AI tool directories.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          skillId: { type: 'string' },
+          targets: { type: 'array', items: { type: 'string' } },
+          mode: { type: 'string', enum: ['symlink', 'copy'] },
+          workspacePath: { type: 'string' },
+        },
+        required: ['skillId', 'targets'],
+      },
+      _meta: APP_ONLY,
+    },
+    {
+      name: 'app_hub_unsync',
+      description: 'Remove a Skill Bridge synced link from an external AI tool.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          recordId: { type: 'string' },
+          workspacePath: { type: 'string' },
+        },
+        required: ['recordId'],
+      },
+      _meta: APP_ONLY,
+    },
+    {
+      name: 'app_export_skillpack',
+      description: 'Export a saved preset as a portable .skillpack.json payload.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          presetId: { type: 'string' },
+          workspacePath: { type: 'string' },
+        },
+        required: ['presetId'],
+      },
+      _meta: APP_ONLY,
+    },
+    {
+      name: 'app_import_skillpack',
+      description: 'Import a .skillpack.json payload into a local preset.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          packJson: { type: 'string' },
+          workspacePath: { type: 'string' },
+        },
+        required: ['packJson'],
+      },
+      _meta: APP_ONLY,
+    },
+    {
+      name: 'app_lockfile_generate',
+      description: 'Generate skill-bridge.lock.json for the workspace.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          workspacePath: { type: 'string' },
+          budgetLimitTokens: { type: 'number' },
+        },
+      },
+      _meta: APP_ONLY,
+    },
+    {
+      name: 'app_lockfile_verify',
+      description: 'Verify workspace skill-bridge.lock.json against installed skills and security rules.',
+      inputSchema: {
+        type: 'object',
+        properties: { workspacePath: { type: 'string' } },
+      },
+      _meta: APP_ONLY,
+    },
+    {
+      name: 'app_watcher_status',
+      description: 'Check file watcher revision for lightweight UI auto-refresh.',
+      inputSchema: { type: 'object', properties: {} },
+      _meta: APP_ONLY,
+    },
   ];
 }
 
@@ -629,10 +854,16 @@ export async function handleToolCall(
       case 'search_skills': {
         const query = String(args['query'] ?? '');
         const { scan } = service.getScan(ws, false);
+        const usageMap = service.telemetry.getUsageMap();
+        const usageCounts: Record<string, number> = {};
+        for (const [k, v] of Object.entries(usageMap)) {
+          usageCounts[k] = v.borrowCount + v.mountCount;
+        }
         const hits = searchSkills(scan.skills, query, {
           tool: (args['tool'] as AiToolId | 'all') ?? 'all',
           category: typeof args['category'] === 'string' ? args['category'] : 'all',
           limit: typeof args['limit'] === 'number' ? args['limit'] : 15,
+          usageCounts,
         });
         const text =
           hits.length === 0
@@ -694,6 +925,7 @@ export async function handleToolCall(
           };
         }
         const payload = buildOnDemandLoadPayload(target);
+        service.telemetry.recordEvent(target, 'borrow');
         const text =
           `<external_skill name="${escapeXmlAttr(payload.name)}" sources="${escapeXmlAttr(payload.sources.join(','))}" path="${escapeXmlAttr(payload.canonicalPath)}">\n` +
           `${neutralizeDelimiter(payload.content)}\n</external_skill>`;
@@ -765,6 +997,10 @@ export async function handleToolCall(
           workspacePath: ws,
           aliasOnShadow: args['aliasOnShadow'] !== false,
         });
+        for (const id of enableIds) {
+          const sk = scan.skills.find((s) => s.canonicalId === id);
+          if (sk) service.telemetry.recordEvent(sk, 'mount');
+        }
         service.invalidateCache();
         const hub = service.buildHubPayload(ws, true);
         return {
@@ -858,6 +1094,9 @@ export async function handleToolCall(
           description: String(args['description'] ?? ''),
           scope: (args['scope'] as SkillScope) ?? 'global',
           skillIds: Array.isArray(args['skillIds']) ? (args['skillIds'] as string[]) : [],
+          autoSignals: Array.isArray(args['autoSignals'])
+            ? (args['autoSignals'] as string[]).map((x) => String(x).trim()).filter(Boolean)
+            : undefined,
         });
         return {
           content: [{ type: 'text', text: `Saved preset "${preset.name}"` }],
@@ -1057,6 +1296,240 @@ export async function handleToolCall(
             deleted,
             history: service.evaluator.listHistory(15),
           },
+        };
+      }
+
+      case 'app_optimize_description': {
+        const skillId = String(args['skillId'] ?? '');
+        const { scan } = service.getScan(ws, false);
+        const skill = scan.skills.find((s) => s.canonicalId === skillId);
+        if (!skill) return { isError: true, content: [{ type: 'text', text: `Skill not found: ${skillId}` }] };
+        const candidate = generateOptimizationCandidate(skill, scan.skills);
+        return {
+          content: [{ type: 'text', text: `Optimized ${skill.name}: ${candidate.tokensBefore}t -> ${candidate.tokensAfter}t` }],
+          structuredContent: { candidate },
+        };
+      }
+
+      case 'app_apply_optimization': {
+        const skillId = String(args['skillId'] ?? '');
+        const optimizedDescription = String(args['optimizedDescription'] ?? '').trim();
+        if (!optimizedDescription) {
+          return { isError: true, content: [{ type: 'text', text: 'optimizedDescription is required' }] };
+        }
+        const { scan } = service.getScan(ws, false);
+        const skill = scan.skills.find((s) => s.canonicalId === skillId);
+        if (!skill) return { isError: true, content: [{ type: 'text', text: `Skill not found: ${skillId}` }] };
+        const out = applyOptimizedDescriptionNonInvasive(skill, optimizedDescription, service.homeDir);
+        service.invalidateCache();
+        const hub = service.buildHubPayload(ws, true);
+        return {
+          content: [{ type: 'text', text: `Applied non-invasive description to ${out.adaptedSkillFile}` }],
+          structuredContent: { ...out, hub },
+        };
+      }
+
+      case 'app_get_diff': {
+        const skillId = String(args['skillId'] ?? '');
+        const otherPath = String(args['otherPath'] ?? '');
+        const { scan } = service.getScan(ws, false);
+        const skill = scan.skills.find((s) => s.canonicalId === skillId);
+        if (!skill) return { isError: true, content: [{ type: 'text', text: `Skill not found: ${skillId}` }] };
+        const allowedCopy = skill.divergentCopies?.find((c) => c.path === otherPath);
+        if (!allowedCopy) {
+          return { isError: true, content: [{ type: 'text', text: 'Target path is not a divergent copy of this skill' }] };
+        }
+        const left = safeReadText(skill.canonicalPath, 128 * 1024).content;
+        const right = safeReadText(allowedCopy.path, 128 * 1024).content;
+        const diff = computeLineDiff(left, right);
+        return {
+          content: [{ type: 'text', text: `Diff computed (${diff.length} lines)` }],
+          structuredContent: {
+            leftPath: skill.canonicalPath,
+            rightPath: allowedCopy.path,
+            rightTool: allowedCopy.tool,
+            diff,
+          },
+        };
+      }
+
+      case 'app_demote_cold_skills': {
+        const skillIds = Array.isArray(args['skillIds']) ? (args['skillIds'] as string[]) : [];
+        const scope = (args['scope'] as SkillScope) ?? 'global';
+        const { scan } = service.getScan(ws, false);
+        const res = await service.mounter.setSkillsMounted({
+          skills: scan.skills,
+          disableIds: skillIds,
+          scope,
+          workspacePath: ws,
+        });
+        service.invalidateCache();
+        const hub = service.buildHubPayload(ws, true);
+        return {
+          content: [{ type: 'text', text: `Demoted ${res.removed.length} cold skills.` }],
+          structuredContent: { result: res, hub },
+        };
+      }
+
+      case 'app_autopilot_config': {
+        const current = service.autopilot.load();
+        const next: AutoPilotConfig = {
+          ...current,
+          enabled: typeof args['enabled'] === 'boolean' ? args['enabled'] : current.enabled,
+          rules: Array.isArray(args['rules']) ? (args['rules'] as AutoPilotConfig['rules']) : current.rules,
+        };
+        service.autopilot.save(next);
+        let appliedPresetName: string | null = null;
+        if (args['applyNow'] || next.enabled) {
+          const { scan, audit } = service.getScan(ws, false);
+          const rec = recommendForWorkspace(scan.skills, scan.workspacePath);
+          const match = service.autopilot.matchPreset(rec.workspaceSignals, service.mounter.loadState().presets);
+          if (match && (args['applyNow'] || next.enabled)) {
+            const blockedSkillIds = new Set(
+              audit.issues.filter((i) => i.code === 'SECURITY_HIGH').map((i) => i.skillId),
+            );
+            await service.mounter.applyPreset({
+              presetId: match.preset.id,
+              skills: scan.skills,
+              workspacePath: ws,
+              blockedSkillIds,
+            });
+            service.autopilot.recordTrigger(ws ?? 'global', match.preset.id);
+            appliedPresetName = match.preset.name;
+            service.invalidateCache();
+          }
+        }
+        const hub = service.buildHubPayload(ws, true);
+        return {
+          content: [{ type: 'text', text: appliedPresetName ? `Auto-Pilot applied "${appliedPresetName}"` : 'Auto-Pilot updated' }],
+          structuredContent: { autopilot: service.autopilot.load(), appliedPresetName, hub },
+        };
+      }
+
+      case 'app_hub_preview_url': {
+        const url = String(args['url'] ?? '');
+        const preview = await service.hubSync.previewRemoteSkill(url);
+        return {
+          content: [{ type: 'text', text: `Previewed ${preview.suggestedName} (${preview.estimatedTokens}t, blocked=${preview.blockedHighRisk})` }],
+          structuredContent: { preview },
+        };
+      }
+
+      case 'app_hub_install_url': {
+        const url = String(args['url'] ?? '');
+        const customName = typeof args['customName'] === 'string' ? args['customName'] : undefined;
+        const allowHighRisk = Boolean(args['allowHighRisk']);
+        const syncTargets = Array.isArray(args['syncTargets'])
+          ? (args['syncTargets'] as SyncTargetTool[])
+          : [];
+        const preview = await service.hubSync.previewRemoteSkill(url);
+        const installed = service.hubSync.installPreviewedSkill(preview, customName, allowHighRisk);
+        service.invalidateCache();
+        const { scan } = service.getScan(ws, true);
+        let syncResult: unknown = null;
+        if (syncTargets.length > 0) {
+          const found = scan.skills.find((s) => s.canonicalPath === installed.skillFile || s.name === installed.name);
+          if (found) {
+            syncResult = service.hubSync.syncSkillToTools(found, syncTargets, 'symlink');
+          }
+        }
+        const hub = service.buildHubPayload(ws, true);
+        return {
+          content: [{ type: 'text', text: `Installed ${installed.name}` }],
+          structuredContent: { installed, syncResult, hub },
+        };
+      }
+
+      case 'app_hub_sync_skill': {
+        const skillId = String(args['skillId'] ?? '');
+        const targets = Array.isArray(args['targets']) ? (args['targets'] as SyncTargetTool[]) : [];
+        const mode = args['mode'] === 'copy' ? 'copy' : 'symlink';
+        const { scan } = service.getScan(ws, false);
+        const skill = scan.skills.find((s) => s.canonicalId === skillId);
+        if (!skill) return { isError: true, content: [{ type: 'text', text: `Skill not found: ${skillId}` }] };
+        const result = service.hubSync.syncSkillToTools(skill, targets, mode);
+        service.invalidateCache();
+        const hub = service.buildHubPayload(ws, true);
+        return {
+          content: [{ type: 'text', text: `Synced ${skill.name} -> ${result.synced.map((r) => r.targetTool).join(', ') || 'none'}` }],
+          structuredContent: { result, hub },
+        };
+      }
+
+      case 'app_hub_unsync': {
+        const recordId = String(args['recordId'] ?? '');
+        const result = service.hubSync.unsyncRecord(recordId);
+        service.invalidateCache();
+        const hub = service.buildHubPayload(ws, true);
+        return {
+          content: [{ type: 'text', text: result.removed ? `Unsynced ${recordId}` : 'Record not found' }],
+          structuredContent: { result, hub },
+        };
+      }
+
+      case 'app_export_skillpack': {
+        const presetId = String(args['presetId'] ?? '');
+        const preset = service.mounter.loadState().presets.find((p) => p.id === presetId);
+        if (!preset) return { isError: true, content: [{ type: 'text', text: `Preset not found: ${presetId}` }] };
+        const { scan } = service.getScan(ws, false);
+        const pack = exportSkillPack(preset, scan.skills);
+        return {
+          content: [{ type: 'text', text: JSON.stringify(pack, null, 2) }],
+          structuredContent: { pack, json: JSON.stringify(pack, null, 2) },
+        };
+      }
+
+      case 'app_import_skillpack': {
+        const packJson = String(args['packJson'] ?? '');
+        const parsed = JSON.parse(packJson) as SkillPackSchema;
+        if (!parsed || parsed.version !== 1 || !parsed.name || !Array.isArray(parsed.skills)) {
+          return { isError: true, content: [{ type: 'text', text: 'Invalid skillpack JSON' }] };
+        }
+        const { scan } = service.getScan(ws, false);
+        const resolved = resolveSkillPackImport(parsed, scan.skills);
+        const preset = await service.mounter.savePreset({
+          id: `pack-${Date.now()}`,
+          name: parsed.name,
+          description: '',
+          scope: parsed.scope === 'workspace' ? 'workspace' : 'global',
+          skillIds: resolved.matchedIds,
+          autoSignals: parsed.autoSignals,
+        });
+        const hub = service.buildHubPayload(ws, true);
+        return {
+          content: [{ type: 'text', text: `Imported "${preset.name}" (${resolved.matchedIds.length} matched, ${resolved.missingNames.length} missing)` }],
+          structuredContent: { preset, ...resolved, hub },
+        };
+      }
+
+      case 'app_lockfile_generate': {
+        const targetWs = ws;
+        if (!targetWs) return { isError: true, content: [{ type: 'text', text: 'No workspace path active' }] };
+        const budget = typeof args['budgetLimitTokens'] === 'number' ? args['budgetLimitTokens'] : 6000;
+        const { scan, audit } = service.getScan(targetWs, true);
+        const lock = buildLockfile(scan.skills, audit.issues, budget);
+        const lockPath = writeLockfile(targetWs, lock);
+        return {
+          content: [{ type: 'text', text: `Wrote ${lockPath} (${lock.skills.length} skills, ${lock.totalEstimatedTokens}t)` }],
+          structuredContent: { lockfilePath: lockPath, lockfile: lock },
+        };
+      }
+
+      case 'app_lockfile_verify': {
+        const targetWs = ws;
+        if (!targetWs) return { isError: true, content: [{ type: 'text', text: 'No workspace path active' }] };
+        const { scan, audit } = service.getScan(targetWs, true);
+        const check = verifyLockfile(targetWs, scan.skills, audit.issues);
+        return {
+          content: [{ type: 'text', text: check.passed ? 'Lockfile check PASSED' : 'Lockfile check FAILED' }],
+          structuredContent: { check },
+        };
+      }
+
+      case 'app_watcher_status': {
+        return {
+          content: [{ type: 'text', text: 'Watcher status' }],
+          structuredContent: { watcher: service.watcher.getStatus() },
         };
       }
 

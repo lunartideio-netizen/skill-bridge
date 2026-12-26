@@ -58,7 +58,7 @@ async function main() {
   });
 
   const server = new Server(
-    { name: 'skill-bridge', version: '1.0.0' },
+    { name: 'skill-bridge', version: '2.0.0' },
     {
       capabilities: {
         tools: {},
@@ -114,6 +114,11 @@ async function main() {
       ],
     };
   });
+
+  const cleanup = () => service.watcher.close();
+  process.on('SIGINT', cleanup);
+  process.on('SIGTERM', cleanup);
+  process.on('exit', cleanup);
 
   const transport = new StdioServerTransport();
   await server.connect(transport);

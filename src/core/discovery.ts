@@ -7,11 +7,14 @@ import type {
   ScanDiagnostics,
   ScanResult,
   ShadowInfo,
+  SkillCopyVariant,
   SkillFormat,
+  SkillKind,
   SkillRecord,
   SourceRef,
   WorkspaceRecommendation,
 } from './types.js';
+import { sha256Text } from './diff.js';
 import {
   isPathInside,
   isSamePath,
@@ -236,6 +239,13 @@ export function discoverSkills(options: DiscoverOptions = {}): ScanResult {
     const hasScripts = format === 'skill-md' && fs.existsSync(path.join(dirPath, 'scripts'));
     const hasReferences = format === 'skill-md' && fs.existsSync(path.join(dirPath, 'references'));
 
+    const kind: SkillKind =
+      format === 'cursor-mdc'
+        ? 'rule'
+        : format === 'claude-command' || format === 'codex-prompt' || format === 'gemini-toml' || format === 'windsurf-workflow'
+          ? 'command'
+          : 'skill';
+
     const record: SkillRecord = {
       canonicalId,
       canonicalPath: finalFileCanonical,
@@ -259,6 +269,8 @@ export function discoverSkills(options: DiscoverOptions = {}): ScanResult {
       installedAtMs,
       mtimeMs,
       category: classifyCategory(parsed.name, parsed.description, parsed.headings),
+      contentHash: parsed.rawContent ? sha256Text(parsed.rawContent) : undefined,
+      kind,
     };
 
     recordsByCanonicalId.set(canonicalId, record);
@@ -503,6 +515,28 @@ export function discoverSkills(options: DiscoverOptions = {}): ScanResult {
     }
   }
 
+  // Detect same-name physical copies (diverged or duplicate copies across tools)
+  const byLowerName = new Map<string, SkillRecord[]>();
+  for (const s of skills) {
+    const key = s.name.toLowerCase();
+    const list = byLowerName.get(key) ?? [];
+    list.push(s);
+    byLowerName.set(key, list);
+  }
+  for (const group of byLowerName.values()) {
+    if (group.length < 2) continue;
+    const variants: SkillCopyVariant[] = group.map((g) => ({
+      tool: g.sourceRefs[0]?.tool ?? 'custom',
+      path: g.canonicalPath,
+      contentHash: g.contentHash ?? '',
+      mtimeMs: g.mtimeMs,
+      byteSize: g.byteSize,
+    }));
+    for (const g of group) {
+      g.divergentCopies = variants.filter((v) => v.path !== g.canonicalPath);
+    }
+  }
+
   skills.sort((a, b) => a.name.localeCompare(b.name));
   diagnostics.durationMs = Date.now() - startedAt;
 
@@ -519,6 +553,21 @@ export interface SearchOptions {
   onlyActive?: boolean;
   onlyExternal?: boolean;
   limit?: number;
+  usageCounts?: Record<string, number>;
+}
+
+function bigramSimilarity(a: string, b: string): number {
+  if (a.length < 3 || b.length < 3) return 0;
+  const bg = (s: string) => {
+    const set = new Set<string>();
+    for (let i = 0; i < s.length - 1; i++) set.add(s.slice(i, i + 2));
+    return set;
+  };
+  const sa = bg(a);
+  const sb = bg(b);
+  let inter = 0;
+  for (const x of sa) if (sb.has(x)) inter++;
+  return (2 * inter) / (sa.size + sb.size);
 }
 
 export function searchSkills(
@@ -546,6 +595,17 @@ export function searchSkills(
   }
 
   const { rawTerms, expandedTerms } = expandSearchTerms(trimmed);
+  const allTerms = [...new Set([...rawTerms, ...expandedTerms])];
+  const N = Math.max(1, pool.length);
+
+  const df = new Map<string, number>();
+  for (const s of pool) {
+    const hay = `${s.name} ${s.description} ${s.headings.join(' ')} ${s.category}`.toLowerCase();
+    for (const t of allTerms) {
+      if (hay.includes(t)) df.set(t, (df.get(t) ?? 0) + 1);
+    }
+  }
+
   const scored: Array<{ skill: SkillRecord; score: number }> = [];
 
   for (const s of pool) {
@@ -556,25 +616,34 @@ export function searchSkills(
     const toolsL = s.sourceRefs.map((r) => r.tool).join(' ').toLowerCase();
 
     let score = 0;
-    if (nameL === trimmed) score += 100;
-    else if (nameL.includes(trimmed)) score += 50;
+    if (nameL === trimmed) score += 120;
+    else if (nameL.includes(trimmed)) score += 60;
 
     for (const t of rawTerms) {
-      if (nameL.includes(t)) score += 20;
-      if (descL.includes(t)) score += 10;
-      if (headL.includes(t)) score += 8;
-      if (catL.includes(t)) score += 6;
+      const idf = Math.log((N + 1) / ((df.get(t) ?? 0) + 1)) + 1;
+      if (nameL.includes(t)) score += 22 * idf;
+      if (descL.includes(t)) score += 11 * idf;
+      if (headL.includes(t)) score += 8 * idf;
+      if (catL.includes(t)) score += 6 * idf;
       if (toolsL.includes(t)) score += 4;
     }
 
     for (const syn of expandedTerms) {
-      if (nameL.includes(syn)) score += 14;
-      if (descL.includes(syn)) score += 7;
-      if (headL.includes(syn)) score += 5;
-      if (catL.includes(syn)) score += 4;
+      const idf = Math.log((N + 1) / ((df.get(syn) ?? 0) + 1)) + 1;
+      if (nameL.includes(syn)) score += 14 * idf;
+      if (descL.includes(syn)) score += 7 * idf;
+      if (headL.includes(syn)) score += 5 * idf;
+      if (catL.includes(syn)) score += 4 * idf;
+    }
+
+    if (score === 0 && trimmed.length >= 4) {
+      const sim = bigramSimilarity(trimmed, nameL);
+      if (sim >= 0.55) score += sim * 25;
     }
 
     if (score > 0) {
+      const uses = options.usageCounts?.[s.canonicalId] ?? 0;
+      if (uses > 0) score += Math.min(18, Math.log2(uses + 1) * 5);
       scored.push({ skill: s, score });
     }
   }

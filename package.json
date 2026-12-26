@@ -1,9 +1,24 @@
 {
   "name": "skill-bridge",
-  "version": "1.0.0",
-  "description": "Cross-AI dynamic skill discovery, zero-copy on-demand mounting, static auditing, and vault governance for Google Antigravity.",
+  "version": "2.0.0",
+  "description": "Cross-AI skill bridge, optimizer, security auditor, bidirectional sync, and vault governance for Google Antigravity.",
   "type": "module",
   "license": "MIT",
+  "bin": {
+    "skill-bridge": "./dist/cli.mjs"
+  },
+  "files": [
+    "dist",
+    "plugin.json",
+    "mcp_config.json",
+    "assets",
+    "skills",
+    "rules",
+    "scripts",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ],
   "engines": {
     "node": ">=18.0.0"
   },

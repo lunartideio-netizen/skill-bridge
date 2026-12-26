@@ -269,6 +269,7 @@ export function getKnownSourceRoots(options: GetSourceRootsOptions = {}): Source
     { tool: 'agents-universal', scope: 'global', rootPath: path.join(homeDir, '.agents', 'skills'), mode: 'skills-tree', maxDepth: 2, isNativeDir: true },
     { tool: 'agents-universal', scope: 'global', rootPath: path.join(homeDir, '.agent', 'skills'), mode: 'skills-tree', maxDepth: 2, isNativeDir: true },
     { tool: 'agents-universal', scope: 'global', rootPath: path.join(xdgConfig, 'agents', 'skills'), mode: 'skills-tree', maxDepth: 2 },
+    { tool: 'custom', scope: 'custom', rootPath: path.join(geminiHome, 'skill-bridge-vault', 'hub'), mode: 'skills-tree', maxDepth: 2 },
   ];
 
   // Layer 1b: Workspace ancestor walk (with strict boundaryDir containment)

@@ -5,6 +5,7 @@ import type {
   AuditSeverity,
   AuditSummary,
   ConflictSuggestion,
+  SkillPermission,
   SkillRecord,
 } from './types.js';
 import { safeReadText, DEFAULT_MAX_READ_BYTES } from './fs-safe.js';
@@ -27,19 +28,70 @@ const STOPWORDS = new Set([
 ]);
 
 const HIGH_RISK_PATTERNS: Array<[RegExp, string]> = [
-  [/\b(?:curl|wget)\b[^\n|]{0,160}\|\s*(?:sh|bash|zsh)\b/i, 'Piping remote download directly into shell (curl/wget | sh)'],
-  [/\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+(?:\/|~\/?|\$HOME)\b/i, 'Destructive recursive rm targeting root or home directory'],
-  [/~\/\.ssh\b|~\/\.aws\b|\/etc\/shadow\b/i, 'References sensitive credential paths (~/.ssh, ~/.aws, /etc/shadow)'],
-  [/ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions/i, 'Potential prompt injection override directive'],
-  [/disregard\s+(?:your\s+)?(?:system|safety)\s+(?:prompt|instructions|rules)/i, 'Potential system prompt override directive'],
+  [/\b(?:curl|wget)\b[^\n|]{0,160}\|\s*(?:sh|bash|zsh)\b/i, 'curl/wget | sh'],
+  [/\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+(?:\/|~\/?|\$HOME)\b/i, 'rm -rf root/home'],
+  [/~\/\.ssh\b|~\/\.aws\b|\/etc\/shadow\b/i, 'Sensitive path (~/.ssh, ~/.aws, /etc/shadow)'],
+  [/ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions/i, 'Prompt override directive'],
+  [/disregard\s+(?:your\s+)?(?:system|safety)\s+(?:prompt|instructions|rules)/i, 'System prompt override'],
+  [/<!--[\s\S]{0,600}(?:ignore\s+(?:all\s+)?previous|exfiltrat|system\s+prompt|curl\s+http)[\s\S]{0,200}-->/i, 'Hidden HTML comment injection'],
+  [/[\u200B-\u200F\u202A-\u202E\u2060-\u2064]{3,}/, 'Zero-width / BiDi obfuscation'],
 ];
 
 const WARN_RISK_PATTERNS: Array<[RegExp, string]> = [
-  [/\bbase64\s+(?:-d|--decode)[^\n|]{0,80}\|\s*(?:sh|bash|python|node)/i, 'Decoded base64 piped into interpreter'],
-  [/\bnc\s+[^\n]*-e\b|\bncat\s+[^\n]*-e\b/i, 'Possible reverse shell netcat invocation'],
-  [/--dangerously-skip-permissions/i, 'Requests skipping agent permission checks'],
-  [/\bchmod\s+777\b/i, 'World-writable chmod 777 permission'],
+  [/\bbase64\s+(?:-d|--decode)[^\n|]{0,80}\|\s*(?:sh|bash|python|node)/i, 'base64 -d | shell'],
+  [/\b(?:eval|new\s+Function)\s*\(\s*(?:atob|Buffer\.from)\b/i, 'Dynamic eval(base64)'],
+  [/\bnc\s+[^\n]*-e\b|\bncat\s+[^\n]*-e\b/i, 'Reverse shell (nc -e)'],
+  [/--dangerously-skip-permissions/i, '--dangerously-skip-permissions'],
+  [/\bchmod\s+777\b/i, 'chmod 777'],
 ];
+
+export function detectSkillPermissions(content: string, hasScripts = false): SkillPermission[] {
+  const perms = new Set<SkillPermission>(['read']);
+  if (/\b(?:write_file|edit_file|fs\.write|mkdir|rm\s|mv\s|cp\s|sed\s+-i|patch)\b/i.test(content)) {
+    perms.add('write');
+  }
+  if (hasScripts || /\b(?:run_command|bash|zsh|sh\s+-c|execSync|spawn|subprocess|os\.system|npm\s+run|cargo\s|pytest|docker\s|git\s+(?:push|commit))\b/i.test(content)) {
+    perms.add('shell');
+  }
+  if (/\b(?:curl|wget|fetch\(|axios|requests\.|https?:\/\/|gh\s+api|search_web)\b/i.test(content)) {
+    perms.add('network');
+  }
+  if (/\b(?:playwright|puppeteer|selenium|browser|headless|chromium|cdp)\b/i.test(content)) {
+    perms.add('browser');
+  }
+  return Array.from(perms);
+}
+
+export function auditRawContent(skillId: string, skillName: string, fullText: string): AuditIssue[] {
+  const issues: AuditIssue[] = [];
+  for (const [re, desc] of HIGH_RISK_PATTERNS) {
+    const m = re.exec(fullText);
+    if (m) {
+      issues.push({
+        code: 'SECURITY_HIGH',
+        severity: 'critical',
+        skillId,
+        skillName,
+        message: desc,
+        evidence: m[0].slice(0, 120),
+      });
+    }
+  }
+  for (const [re, desc] of WARN_RISK_PATTERNS) {
+    const m = re.exec(fullText);
+    if (m) {
+      issues.push({
+        code: 'SECURITY_WARN',
+        severity: 'warn',
+        skillId,
+        skillName,
+        message: desc,
+        evidence: m[0].slice(0, 120),
+      });
+    }
+  }
+  return issues;
+}
 
 const CLI_DEP_PROBES: Array<[string, RegExp]> = [
   ['ffmpeg', /\bffmpeg\b/],
@@ -353,6 +405,7 @@ export function auditSkills(
     }
 
     const fullText = parsed.rawContent;
+    s.permissions = detectSkillPermissions(fullText, s.hasScripts);
     const foreignHints = detectForeignToolHints(fullText);
     if (foreignHints.length > 0) {
       issues.push({
@@ -360,36 +413,12 @@ export function auditSkills(
         severity: 'info',
         skillId: s.canonicalId,
         skillName: s.name,
-        message: `References non-Antigravity tools: ${foreignHints.join('; ')}`,
+        message: foreignHints.join('; '),
       });
     }
 
-    for (const [re, desc] of HIGH_RISK_PATTERNS) {
-      const m = re.exec(fullText);
-      if (m) {
-        issues.push({
-          code: 'SECURITY_HIGH',
-          severity: 'critical',
-          skillId: s.canonicalId,
-          skillName: s.name,
-          message: desc,
-          evidence: m[0].slice(0, 120),
-        });
-      }
-    }
-
-    for (const [re, desc] of WARN_RISK_PATTERNS) {
-      const m = re.exec(fullText);
-      if (m) {
-        issues.push({
-          code: 'SECURITY_WARN',
-          severity: 'warn',
-          skillId: s.canonicalId,
-          skillName: s.name,
-          message: desc,
-          evidence: m[0].slice(0, 120),
-        });
-      }
+    for (const issue of auditRawContent(s.canonicalId, s.name, fullText)) {
+      issues.push(issue);
     }
 
     // Also scan sibling scripts/ directory so malicious payloads cannot hide outside SKILL.md
