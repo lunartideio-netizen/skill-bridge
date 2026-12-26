@@ -1,6 +1,6 @@
 {
   "name": "skill-bridge",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Cross-AI skill bridge, optimizer, security auditor, bidirectional sync, and vault governance for Google Antigravity.",
   "type": "module",
   "license": "MIT",

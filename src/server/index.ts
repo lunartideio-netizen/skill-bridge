@@ -1,4 +1,5 @@
 import os from 'node:os';
+import { resolveGeminiHome } from '../core/fs-safe.js';
 import path from 'node:path';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -22,7 +23,7 @@ function parseCliArgs(argv: string[]): {
   homeDir?: string;
   vaultRoot?: string;
 } {
-  let dataDir = path.join(os.homedir(), '.gemini', 'skill-bridge-data');
+  let dataDirExplicit: string | undefined;
   let uiHtml: string | undefined;
   let homeDir: string | undefined;
   let vaultRoot: string | undefined;
@@ -30,9 +31,9 @@ function parseCliArgs(argv: string[]): {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i] ?? '';
     if (arg === '--data-dir' && argv[i + 1]) {
-      dataDir = argv[++i]!;
+      dataDirExplicit = argv[++i]!;
     } else if (arg.startsWith('--data-dir=')) {
-      dataDir = arg.slice('--data-dir='.length);
+      dataDirExplicit = arg.slice('--data-dir='.length);
     } else if (arg === '--ui-html' && argv[i + 1]) {
       uiHtml = argv[++i]!;
     } else if (arg.startsWith('--ui-html=')) {
@@ -43,6 +44,9 @@ function parseCliArgs(argv: string[]): {
       vaultRoot = argv[++i]!;
     }
   }
+  const effectiveHome = homeDir ?? os.homedir();
+  const dataDir =
+    dataDirExplicit ?? path.join(resolveGeminiHome(effectiveHome, process.env), 'skill-bridge-data');
   return { dataDir, uiHtml, homeDir, vaultRoot };
 }
 
@@ -58,7 +62,7 @@ async function main() {
   });
 
   const server = new Server(
-    { name: 'skill-bridge', version: '2.0.0' },
+    { name: 'skill-bridge', version: '2.0.1' },
     {
       capabilities: {
         tools: {},

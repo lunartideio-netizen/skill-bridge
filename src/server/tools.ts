@@ -33,8 +33,8 @@ import type { AutoPilotConfig, EvalMode, SkillPackSchema, SyncTargetTool } from 
 import { TelemetryStore } from '../core/telemetry.js';
 import { AutoPilotStore } from '../core/autopilot.js';
 import { SkillHubSync } from '../core/hub-sync.js';
+import { estimateTokens } from '../core/parser.js';
 import {
-  applyOptimizedDescriptionNonInvasive,
   generateOptimizationCandidate,
 } from '../core/optimizer.js';
 import { computeLineDiff } from '../core/diff.js';
@@ -125,9 +125,9 @@ export class SkillBridgeService {
       dataDir: this.dataDir,
       adaptedRoot: this.mounter.getAdaptedRoot(),
     });
-    this.telemetry = new TelemetryStore(this.homeDir);
-    this.autopilot = new AutoPilotStore(this.homeDir);
-    this.hubSync = new SkillHubSync(this.homeDir);
+    this.telemetry = new TelemetryStore(this.homeDir, this.env, this.vaultRoot);
+    this.autopilot = new AutoPilotStore(this.homeDir, this.env, this.vaultRoot);
+    this.hubSync = new SkillHubSync(this.homeDir, this.env, this.vaultRoot);
     this.watcher = new SkillDirectoryWatcher(() => {
       this.invalidateCache();
     });
@@ -156,10 +156,14 @@ export class SkillBridgeService {
     }
 
     const state = this.mounter.loadState();
+    const extraRoots = [...state.customRoots];
+    if (this.vaultRoot) {
+      extraRoots.push(path.join(this.vaultRoot, 'hub'));
+    }
     const scan = discoverSkills({
       homeDir: this.homeDir,
       workspacePath: ws,
-      customRoots: state.customRoots,
+      customRoots: extraRoots,
       activeGlobalIds: this.mounter.getActiveIds('global'),
       activeWorkspaceIds: this.mounter.getActiveIds('workspace', ws),
       mountedGlobalEntries: this.mounter.getMountedEntries('global'),
@@ -167,6 +171,17 @@ export class SkillBridgeService {
       excludePaths: [this.mounter.getAdaptedRoot()],
       env: this.env,
     });
+
+    // Reflect any non-invasive optimized descriptions in discovered records & token counts
+    if (state.descriptionOverrides) {
+      for (const s of scan.skills) {
+        const ov = state.descriptionOverrides[s.canonicalId];
+        if (ov) {
+          s.description = ov;
+          s.estimatedTokens = estimateTokens(`${s.name}: ${ov}`);
+        }
+      }
+    }
 
     const audit = auditSkills(scan.skills, {
       brokenSymlinks: scan.diagnostics.brokenSymlinks,
@@ -1314,17 +1329,23 @@ export async function handleToolCall(
       case 'app_apply_optimization': {
         const skillId = String(args['skillId'] ?? '');
         const optimizedDescription = String(args['optimizedDescription'] ?? '').trim();
+        const scope: SkillScope = args['scope'] === 'workspace' ? 'workspace' : 'global';
         if (!optimizedDescription) {
           return { isError: true, content: [{ type: 'text', text: 'optimizedDescription is required' }] };
         }
         const { scan } = service.getScan(ws, false);
         const skill = scan.skills.find((s) => s.canonicalId === skillId);
         if (!skill) return { isError: true, content: [{ type: 'text', text: `Skill not found: ${skillId}` }] };
-        const out = applyOptimizedDescriptionNonInvasive(skill, optimizedDescription, service.homeDir);
+        const out = await service.mounter.setDescriptionOverride({
+          skill,
+          description: optimizedDescription,
+          scope,
+          workspacePath: ws,
+        });
         service.invalidateCache();
         const hub = service.buildHubPayload(ws, true);
         return {
-          content: [{ type: 'text', text: `Applied non-invasive description to ${out.adaptedSkillFile}` }],
+          content: [{ type: 'text', text: `Applied non-invasive description to ${out.adaptedSkillFile} (${out.targetSkillsJson})` }],
           structuredContent: { ...out, hub },
         };
       }

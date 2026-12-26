@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { OptimizationCandidate, SkillRecord } from './types.js';
 import { estimateTokens } from './parser.js';
 import { runL2RoutingSimulation } from './evaluator.js';
-import { safeAtomicWrite } from './fs-safe.js';
+import { resolveGeminiHome, safeAtomicWrite } from './fs-safe.js';
 import { buildAdaptedSkillMarkdown, sanitizeSkillName } from './adapter.js';
 import { findSimilarDescriptionPairs } from './auditor.js';
 
@@ -129,19 +129,17 @@ export function applyOptimizedDescriptionNonInvasive(
   skill: SkillRecord,
   newDescription: string,
   homeDir = os.homedir(),
+  env: NodeJS.ProcessEnv = process.env,
+  adaptedRootOverride?: string,
 ): { adaptedSkillDir: string; adaptedSkillFile: string } {
-  const adaptedRoot = path.join(homeDir, '.gemini', 'config', 'skill-bridge-adapted');
-  const dirName = sanitizeSkillName(skill.name);
+  const adaptedRoot =
+    adaptedRootOverride ?? path.join(resolveGeminiHome(homeDir, env), 'config', 'skill-bridge-adapted');
+  const dirName = sanitizeSkillName(skill.name, skill.canonicalId);
   const targetDir = path.join(adaptedRoot, dirName);
   const targetFile = path.join(targetDir, 'SKILL.md');
 
-  // Rewrite description inside frontmatter cleanly via adapter builder
-  const { markdown } = buildAdaptedSkillMarkdown(skill, skill.name);
-  const replaced = markdown.replace(
-    /^(description:\s*).+$/m,
-    `$1${JSON.stringify(newDescription.replace(/[\r\n]+/g, ' ').trim())}`,
-  );
+  const { markdown } = buildAdaptedSkillMarkdown(skill, skill.name, newDescription);
   fs.mkdirSync(targetDir, { recursive: true });
-  safeAtomicWrite(targetFile, replaced);
+  safeAtomicWrite(targetFile, markdown);
   return { adaptedSkillDir: targetDir, adaptedSkillFile: targetFile };
 }

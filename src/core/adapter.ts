@@ -52,9 +52,10 @@ export function sanitizeSkillName(name: string, canonicalId?: string): string {
 
 export function needsAdaptation(
   skill: SkillRecord,
-  options: { forceAlias?: string } = {},
+  options: { forceAlias?: string; descriptionOverride?: string } = {},
 ): boolean {
   if (options.forceAlias) return true;
+  if (options.descriptionOverride && options.descriptionOverride.trim()) return true;
   if (skill.format !== 'skill-md') return true;
   if (skill.parseError) return true;
   const parsed = parseSkillFile(skill.canonicalPath, skill.format);
@@ -73,6 +74,7 @@ function yamlEscapeScalar(value: string): string {
 export function buildAdaptedSkillMarkdown(
   skill: SkillRecord,
   targetName: string,
+  descriptionOverride?: string,
 ): { markdown: string; foreignHints: string[] } {
   const parsed = parseSkillFile(skill.canonicalPath, skill.format);
   const safeName = sanitizeSkillName(targetName, skill.canonicalId);
@@ -84,7 +86,9 @@ export function buildAdaptedSkillMarkdown(
 
   const body = rewriteArgs(parsed.body);
   const cleanDescription = rewriteArgs(
-    parsed.description || `Adapted from ${skill.sourceRefs.map((r) => r.tool).join(', ')}`,
+    descriptionOverride?.trim() ||
+      parsed.description ||
+      `Adapted from ${skill.sourceRefs.map((r) => r.tool).join(', ')}`,
   );
 
   const foreignHints = detectForeignToolHints(body);
@@ -114,7 +118,7 @@ const SIBLING_ASSET_DIRS = ['scripts', 'references', 'resources', 'examples'] as
 export function prepareSkillMount(
   skill: SkillRecord,
   adaptedRoot: string,
-  options: { forceAlias?: string } = {},
+  options: { forceAlias?: string; descriptionOverride?: string } = {},
 ): ManagedSkillEntry {
   const mustAdapt = needsAdaptation(skill, options);
 
@@ -133,7 +137,9 @@ export function prepareSkillMount(
   const hashFile = path.join(targetDir, '.source-hash');
 
   const rawRead = safeReadText(skill.canonicalPath);
-  const sourceHash = sha256(`${skill.canonicalPath}|${skill.mtimeMs}|${alias}|${rawRead.content}`);
+  const sourceHash = sha256(
+    `${skill.canonicalPath}|${skill.mtimeMs}|${alias}|${options.descriptionOverride ?? ''}|${rawRead.content}`,
+  );
 
   let upToDate = false;
   if (fs.existsSync(hashFile) && fs.existsSync(targetSkillMd)) {
@@ -146,7 +152,7 @@ export function prepareSkillMount(
 
   if (!upToDate) {
     fs.mkdirSync(targetDir, { recursive: true });
-    const { markdown } = buildAdaptedSkillMarkdown(skill, alias);
+    const { markdown } = buildAdaptedSkillMarkdown(skill, alias, options.descriptionOverride);
     safeAtomicWrite(targetSkillMd, markdown);
 
     // Sync sibling asset directories AND remove stale links if removed from source
@@ -185,7 +191,7 @@ export function prepareSkillMount(
 export function prepareWorkspaceLocalCopy(
   skill: SkillRecord,
   wsCacheRoot: string,
-  options: { forceAlias?: string } = {},
+  options: { forceAlias?: string; descriptionOverride?: string } = {},
 ): ManagedSkillEntry {
   const alias = sanitizeSkillName(options.forceAlias ?? skill.name, skill.canonicalId);
   const targetDir = path.join(wsCacheRoot, alias);
@@ -199,7 +205,9 @@ export function prepareWorkspaceLocalCopy(
   }
 
   const rawRead = safeReadText(skill.canonicalPath);
-  const sourceHash = sha256(`ws-copy|${skill.canonicalPath}|${skill.mtimeMs}|${alias}|${rawRead.content}`);
+  const sourceHash = sha256(
+    `ws-copy|${skill.canonicalPath}|${skill.mtimeMs}|${alias}|${options.descriptionOverride ?? ''}|${rawRead.content}`,
+  );
 
   let upToDate = false;
   if (fs.existsSync(hashFile) && fs.existsSync(targetSkillMd)) {
@@ -213,7 +221,7 @@ export function prepareWorkspaceLocalCopy(
   if (!upToDate) {
     fs.mkdirSync(targetDir, { recursive: true });
     if (needsAdaptation(skill, options)) {
-      const { markdown } = buildAdaptedSkillMarkdown(skill, alias);
+      const { markdown } = buildAdaptedSkillMarkdown(skill, alias, options.descriptionOverride);
       safeAtomicWrite(targetSkillMd, markdown);
     } else {
       safeAtomicWrite(targetSkillMd, rawRead.content);

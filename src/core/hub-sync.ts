@@ -10,18 +10,48 @@ import type {
 } from './types.js';
 import { auditRawContent, detectSkillPermissions } from './auditor.js';
 import { sha256Text } from './diff.js';
-import { copyDirRecursiveSafe, isPathInside, safeAtomicWrite, safeReadText } from './fs-safe.js';
+import {
+  copyDirRecursiveSafe,
+  expandHome,
+  isPathInside,
+  resolveGeminiHome,
+  safeAtomicWrite,
+} from './fs-safe.js';
 import { estimateTokens, parseSkillFile } from './parser.js';
 import { buildAdaptedSkillMarkdown, sanitizeSkillName } from './adapter.js';
 
-export const SYNC_TARGET_DIRS: Record<SyncTargetTool, (homeDir: string) => string> = {
-  claude: (h) => path.join(h, '.claude', 'skills'),
-  cursor: (h) => path.join(h, '.cursor', 'skills'),
-  codex: (h) => path.join(h, '.codex', 'skills'),
-  windsurf: (h) => path.join(h, '.codeium', 'windsurf', 'skills'),
-  opencode: (h) => path.join(h, '.config', 'opencode', 'skills'),
-  'gemini-cli': (h) => path.join(h, '.gemini', 'skills'),
-};
+export function resolveSyncTargetDir(
+  tool: SyncTargetTool,
+  homeDir: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  switch (tool) {
+    case 'claude': {
+      const base = env['CLAUDE_CONFIG_DIR']
+        ? path.resolve(expandHome(env['CLAUDE_CONFIG_DIR'], homeDir))
+        : path.join(homeDir, '.claude');
+      return path.join(base, 'skills');
+    }
+    case 'codex': {
+      const base = env['CODEX_HOME']
+        ? path.resolve(expandHome(env['CODEX_HOME'], homeDir))
+        : path.join(homeDir, '.codex');
+      return path.join(base, 'skills');
+    }
+    case 'cursor':
+      return path.join(homeDir, '.cursor', 'skills');
+    case 'windsurf':
+      return path.join(homeDir, '.codeium', 'windsurf', 'skills');
+    case 'opencode': {
+      const xdg = env['XDG_CONFIG_HOME']
+        ? path.resolve(expandHome(env['XDG_CONFIG_HOME'], homeDir))
+        : path.join(homeDir, '.config');
+      return path.join(xdg, 'opencode', 'skills');
+    }
+    case 'gemini-cli':
+      return path.join(resolveGeminiHome(homeDir, env), 'skills');
+  }
+}
 
 const MAX_REMOTE_BYTES = 256 * 1024;
 
@@ -93,13 +123,16 @@ export function resolveRawSkillUrl(input: string): { rawUrl: string; suggestedNa
 
 export class SkillHubSync {
   private readonly homeDir: string;
+  private readonly env: NodeJS.ProcessEnv;
   private readonly hubRoot: string;
   private readonly statePath: string;
 
-  constructor(homeDir = os.homedir()) {
+  constructor(homeDir = os.homedir(), env: NodeJS.ProcessEnv = process.env, vaultRoot?: string) {
     this.homeDir = homeDir;
-    this.hubRoot = path.join(homeDir, '.gemini', 'skill-bridge-vault', 'hub');
-    this.statePath = path.join(homeDir, '.gemini', 'skill-bridge-vault', 'hub-state.json');
+    this.env = env;
+    const base = vaultRoot ?? path.join(resolveGeminiHome(homeDir, env), 'skill-bridge-vault');
+    this.hubRoot = path.join(base, 'hub');
+    this.statePath = path.join(base, 'hub-state.json');
   }
 
   getHubRoot(): string {
@@ -238,7 +271,7 @@ export class SkillHubSync {
     }
 
     for (const tool of targets) {
-      const targetRoot = SYNC_TARGET_DIRS[tool](this.homeDir);
+      const targetRoot = resolveSyncTargetDir(tool, this.homeDir, this.env);
       const targetPath = path.join(targetRoot, safeName);
       if (!isPathInside(targetPath, targetRoot)) {
         skipped.push({ tool, reason: 'Invalid target path' });
@@ -266,9 +299,16 @@ export class SkillHubSync {
           fs.rmSync(targetPath, { recursive: true, force: true });
         }
 
+        let actualMode: 'symlink' | 'copy' = mode;
         if (mode === 'symlink') {
-          const linkType = process.platform === 'win32' ? 'junction' : 'dir';
-          fs.symlinkSync(sourceDir, targetPath, linkType);
+          try {
+            const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+            fs.symlinkSync(sourceDir, targetPath, linkType);
+          } catch {
+            // Windows cross-drive / restricted symlink fallback -> copy
+            copyDirRecursiveSafe(sourceDir, targetPath);
+            actualMode = 'copy';
+          }
         } else {
           copyDirRecursiveSafe(sourceDir, targetPath);
         }
@@ -280,7 +320,7 @@ export class SkillHubSync {
           sourceDir,
           targetTool: tool,
           targetPath,
-          mode,
+          mode: actualMode,
           syncedAt: new Date().toISOString(),
         };
         state.syncRecords = state.syncRecords.filter((r) => r.id !== record.id);
@@ -300,7 +340,7 @@ export class SkillHubSync {
     const rec = state.syncRecords.find((r) => r.id === recordId);
     if (!rec) return { removed: false };
 
-    const expectedRoot = SYNC_TARGET_DIRS[rec.targetTool](this.homeDir);
+    const expectedRoot = resolveSyncTargetDir(rec.targetTool, this.homeDir, this.env);
     if (isPathInside(rec.targetPath, expectedRoot)) {
       try {
         fs.rmSync(rec.targetPath, { recursive: true, force: true });

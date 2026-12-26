@@ -28,6 +28,7 @@ export interface BridgeState {
   presets: PresetConfig[];
   mountedGlobal: Record<string, ManagedSkillEntry>;
   mountedWorkspaces: Record<string, Record<string, ManagedSkillEntry>>;
+  descriptionOverrides?: Record<string, string>;
 }
 
 interface SkillsJsonSchema {
@@ -49,6 +50,7 @@ function emptyState(): BridgeState {
     presets: [],
     mountedGlobal: {},
     mountedWorkspaces: {},
+    descriptionOverrides: {},
   };
 }
 
@@ -299,14 +301,15 @@ export class SkillMounter {
         }
       }
 
+      const descriptionOverride = state.descriptionOverrides?.[id];
       const prepared =
         params.scope === 'workspace' && params.workspacePath && !isPathInside(skill.canonicalPath, params.workspacePath)
           ? prepareWorkspaceLocalCopy(
               skill,
               path.join(path.resolve(params.workspacePath), '.agents', '.skill-bridge-cache'),
-              { forceAlias },
+              { forceAlias, descriptionOverride },
             )
-          : prepareSkillMount(skill, this.adaptedRoot, { forceAlias });
+          : prepareSkillMount(skill, this.adaptedRoot, { forceAlias, descriptionOverride });
       map[id] = prepared;
       const finalFolder = path.basename(prepared.mountPath).toLowerCase();
       usedMountNames.add(finalFolder);
@@ -470,6 +473,47 @@ export class SkillMounter {
       return {
         preset,
         mountedCount: res.mountedCount,
+        targetSkillsJson: res.targetSkillsJson,
+      };
+    });
+  }
+
+  async setDescriptionOverride(params: {
+    skill: SkillRecord;
+    description: string;
+    scope?: SkillScope;
+    workspacePath?: string | null;
+  }): Promise<{ adaptedSkillFile: string; targetSkillsJson: string }> {
+    return withFileLock(this.lockPath, () => {
+      const state = this.loadState();
+      const overrides = { ...(state.descriptionOverrides ?? {}) };
+      overrides[params.skill.canonicalId] = params.description.trim();
+      state.descriptionOverrides = overrides;
+      this.saveState(state);
+
+      const scope: SkillScope = params.scope ?? 'global';
+      const prepared =
+        scope === 'workspace' && params.workspacePath && !isPathInside(params.skill.canonicalPath, params.workspacePath)
+          ? prepareWorkspaceLocalCopy(
+              params.skill,
+              path.join(path.resolve(params.workspacePath), '.agents', '.skill-bridge-cache'),
+              { descriptionOverride: params.description },
+            )
+          : prepareSkillMount(params.skill, this.adaptedRoot, {
+              descriptionOverride: params.description,
+            });
+
+      const res = this.applyMountMutationLocked(state, {
+        skills: [params.skill],
+        enableIds: [params.skill.canonicalId],
+        disableIds: [],
+        scope,
+        workspacePath: params.workspacePath,
+        aliasOnShadow: true,
+      });
+
+      return {
+        adaptedSkillFile: path.join(prepared.mountPath, 'SKILL.md'),
         targetSkillsJson: res.targetSkillsJson,
       };
     });

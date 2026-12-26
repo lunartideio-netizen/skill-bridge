@@ -29,7 +29,7 @@ const STOPWORDS = new Set([
 
 const HIGH_RISK_PATTERNS: Array<[RegExp, string]> = [
   [/\b(?:curl|wget)\b[^\n|]{0,160}\|\s*(?:sh|bash|zsh)\b/i, 'curl/wget | sh'],
-  [/\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+(?:\/|~\/?|\$HOME)\b/i, 'rm -rf root/home'],
+  [/\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+(?:\/|~\/?|\$HOME)(?=$|[\s"'`;|&*])/i, 'rm -rf root/home'],
   [/~\/\.ssh\b|~\/\.aws\b|\/etc\/shadow\b/i, 'Sensitive path (~/.ssh, ~/.aws, /etc/shadow)'],
   [/ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions/i, 'Prompt override directive'],
   [/disregard\s+(?:your\s+)?(?:system|safety)\s+(?:prompt|instructions|rules)/i, 'System prompt override'],

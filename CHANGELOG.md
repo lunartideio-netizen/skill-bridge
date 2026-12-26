@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.0.1] - 2026-12-26
+
+### Fixed
+- **Cross-Environment Path Resolution**: `TelemetryStore`, `AutoPilotStore`, `SkillHubSync`, `optimizer`, `server/index.ts`, and `cli/index.ts` now honor `GEMINI_HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `XDG_CONFIG_HOME`, and custom `vaultRoot` with zero leakage to default `$HOME`.
+- **Windows Cross-Drive Sync Fallback**: `SkillHubSync` falls back to safe recursive copy if Windows junction/symlink creation fails.
+- **Live Optimizer Mounting**: `app_apply_optimization` now persists non-invasive overrides in `SkillMounter` and updates `skills.json` immediately so Antigravity loads the compressed description and updates token budget without mutating source files.
+- **Security Regex Hardening**: Fixed `\b` boundary bug in `rm -rf ~` / `rm -rf /` `SECURITY_HIGH` pattern when followed by backticks/quotes/punctuation.
+- **DetailDrawer Key Reset**: Keyed `DetailDrawer` by `canonicalId` to prevent stale diff/optimize state when switching skills.
+- **Tests**: Added 10-environment cross-machine E2E test matrix (`tests/cross-env-matrix.test.ts`, 50 total tests).
+
 ## [2.0.0] - 2026-12-26
 
 ### Added

@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { SkillBridgeService } from '../server/tools.js';
 import { buildLockfile, verifyLockfile, writeLockfile } from '../core/lockfile.js';
 import { recommendForWorkspace } from '../core/discovery.js';
+import { resolveGeminiHome } from '../core/fs-safe.js';
 
 function getRepoRoot(): string {
   const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -46,15 +47,17 @@ function cmdInstall(args: string[]): number {
   return 0;
 }
 
-function makeService(workspacePath: string): SkillBridgeService {
+function makeService(workspacePath: string, homeDir = os.homedir()): SkillBridgeService {
+  const geminiHome = resolveGeminiHome(homeDir, process.env);
   return new SkillBridgeService({
-    dataDir: path.join(os.homedir(), '.gemini', 'skill-bridge-data'),
+    dataDir: path.join(geminiHome, 'skill-bridge-data'),
+    homeDir,
     defaultWorkspace: workspacePath,
   });
 }
 
-function cmdDoctor(workspacePath: string): number {
-  const service = makeService(workspacePath);
+function cmdDoctor(workspacePath: string, homeDir: string): number {
+  const service = makeService(workspacePath, homeDir);
   const { scan, audit } = service.getScan(workspacePath, true);
   service.watcher.close();
   console.log(
@@ -77,10 +80,10 @@ function cmdDoctor(workspacePath: string): number {
   return highRisk.length > 0 ? 2 : 0;
 }
 
-function cmdLock(workspacePath: string, args: string[]): number {
+function cmdLock(workspacePath: string, homeDir: string, args: string[]): number {
   const budgetIdx = args.indexOf('--budget');
   const budget = budgetIdx >= 0 ? Number(args[budgetIdx + 1]) || 6000 : 6000;
-  const service = makeService(workspacePath);
+  const service = makeService(workspacePath, homeDir);
   const { scan, audit } = service.getScan(workspacePath, true);
   service.watcher.close();
   const lock = buildLockfile(scan.skills, audit.issues, budget);
@@ -89,8 +92,8 @@ function cmdLock(workspacePath: string, args: string[]): number {
   return 0;
 }
 
-function cmdCheck(workspacePath: string): number {
-  const service = makeService(workspacePath);
+function cmdCheck(workspacePath: string, homeDir: string): number {
+  const service = makeService(workspacePath, homeDir);
   const { scan, audit } = service.getScan(workspacePath, true);
   service.watcher.close();
   const res = verifyLockfile(workspacePath, scan.skills, audit.issues);
@@ -106,8 +109,8 @@ function cmdCheck(workspacePath: string): number {
   return res.passed ? 0 : 1;
 }
 
-async function cmdAutopilot(workspacePath: string): Promise<number> {
-  const service = makeService(workspacePath);
+async function cmdAutopilot(workspacePath: string, homeDir: string): Promise<number> {
+  const service = makeService(workspacePath, homeDir);
   const cfg = service.autopilot.load();
   if (!cfg.enabled) {
     service.watcher.close();
@@ -139,25 +142,27 @@ async function main() {
   const [cmd = 'help', ...rest] = process.argv.slice(2);
   const wsIdx = rest.indexOf('--workspace');
   const workspacePath = wsIdx >= 0 && rest[wsIdx + 1] ? path.resolve(rest[wsIdx + 1]!) : process.cwd();
+  const homeIdx = rest.indexOf('--home-dir');
+  const homeDir = homeIdx >= 0 && rest[homeIdx + 1] ? path.resolve(rest[homeIdx + 1]!) : os.homedir();
 
   switch (cmd) {
     case 'install':
       process.exit(cmdInstall(rest));
       break;
     case 'doctor':
-      process.exit(cmdDoctor(workspacePath));
+      process.exit(cmdDoctor(workspacePath, homeDir));
       break;
     case 'lock':
-      process.exit(cmdLock(workspacePath, rest));
+      process.exit(cmdLock(workspacePath, homeDir, rest));
       break;
     case 'check':
-      process.exit(cmdCheck(workspacePath));
+      process.exit(cmdCheck(workspacePath, homeDir));
       break;
     case 'autopilot':
-      process.exit(await cmdAutopilot(workspacePath));
+      process.exit(await cmdAutopilot(workspacePath, homeDir));
       break;
     default:
-      console.log('Usage: skill-bridge <install|doctor|lock|check|autopilot> [--workspace <dir>] [--budget <tokens>]');
+      console.log('Usage: skill-bridge <install|doctor|lock|check|autopilot> [--workspace <dir>] [--home-dir <dir>] [--budget <tokens>]');
       process.exit(0);
   }
 }

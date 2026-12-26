@@ -691,6 +691,7 @@ export const SkillBridgeApp: React.FC<AppProps> = ({ app, initialData, hostLocal
 
       {detail && (
         <DetailDrawer
+          key={detail.skill.canonicalId}
           detail={detail}
           t={t}
           busy={busy}
@@ -704,7 +705,7 @@ export const SkillBridgeApp: React.FC<AppProps> = ({ app, initialData, hostLocal
           }}
           onApplyOptimize={async (skillId, optimizedDescription) => {
             setBusy(true);
-            const res = await callTool<{ hub?: HubData }>('app_apply_optimization', { skillId, optimizedDescription });
+            const res = await callTool<{ hub?: HubData }>('app_apply_optimization', { skillId, optimizedDescription, scope });
             if (res?.hub) setData(res.hub);
             notify('✓ Optimized');
             setBusy(false);

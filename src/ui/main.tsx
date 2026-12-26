@@ -9,7 +9,7 @@ import { SkillBridgeApp } from './App.js';
 import type { HubData } from './types.js';
 import './styles.css';
 
-const mcpApp = new App({ name: 'Skill Bridge', version: '2.0.0' }, {});
+const mcpApp = new App({ name: 'Skill Bridge', version: '2.0.1' }, {});
 
 function Bootstrap() {
   const [hub, setHub] = useState<HubData | null>(null);

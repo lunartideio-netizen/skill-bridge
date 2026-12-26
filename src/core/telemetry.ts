@@ -2,13 +2,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { ColdSkillItem, SkillRecord, TelemetryData, SkillTelemetryEntry } from './types.js';
-import { safeAtomicWrite } from './fs-safe.js';
+import { resolveGeminiHome, safeAtomicWrite } from './fs-safe.js';
 
 export class TelemetryStore {
   private readonly filePath: string;
 
-  constructor(homeDir = os.homedir()) {
-    this.filePath = path.join(homeDir, '.gemini', 'skill-bridge-vault', 'telemetry.json');
+  constructor(homeDir = os.homedir(), env: NodeJS.ProcessEnv = process.env, vaultRoot?: string) {
+    const base = vaultRoot ?? path.join(resolveGeminiHome(homeDir, env), 'skill-bridge-vault');
+    this.filePath = path.join(base, 'telemetry.json');
   }
 
   getFilePath(): string {
