@@ -1,0 +1,21 @@
+{
+  "name": "skill-bridge",
+  "displayName": "Skill Bridge",
+  "version": "1.0.0",
+  "author": {
+    "name": "lunartideio-netizen",
+    "url": "https://github.com/lunartideio-netizen"
+  },
+  "homepage": "https://github.com/lunartideio-netizen/skill-bridge",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lunartideio-netizen/skill-bridge"
+  },
+  "description": "Dynamically discover skills across Claude Code, Codex, Cursor, Windsurf, OpenCode, and Gemini CLI; mount on demand via skills.json without blowing context budget, audit conflicts & security risks, and safely govern overloaded global skills.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Open Skill Bridge to inspect my cross-AI skills and context budget",
+    "Scan my Claude, Codex, and Cursor skills and check for conflicts or security risks",
+    "Search all my local AI skills for video or frontend tools and load one on demand"
+  ]
+}

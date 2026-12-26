@@ -1,0 +1,42 @@
+name: Release Plugin Bundle
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install, build & test
+        run: |
+          npm ci
+          npm run build
+          npm test
+
+      - name: Package zero-dependency plugin bundle
+        run: |
+          STAGE="release/skill-bridge"
+          mkdir -p "$STAGE"
+          cp -R plugin.json mcp_config.json README.md README.zh-CN.md LICENSE assets skills rules dist scripts "$STAGE/"
+          tar -czf "skill-bridge-${GITHUB_REF_NAME}.tar.gz" -C release skill-bridge
+          (cd release && zip -rq "../skill-bridge-${GITHUB_REF_NAME}.zip" skill-bridge)
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            skill-bridge-${GITHUB_REF_NAME}.tar.gz
+            skill-bridge-${GITHUB_REF_NAME}.zip
