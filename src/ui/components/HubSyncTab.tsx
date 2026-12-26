@@ -52,9 +52,9 @@ export const HubSyncTab: React.FC<Props> = ({
   const installed = hubSyncState?.installedFromUrl ?? [];
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-      <div className="sb-card" style={{ marginBottom: 0 }}>
-        <div style={{ display: 'flex', gap: 6 }}>
+    <div className="sb-stack">
+      <section className="sb-card">
+        <div className="sb-form-row">
           <input
             className="sb-input"
             placeholder={t.hubUrlPlaceholder}
@@ -70,18 +70,15 @@ export const HubSyncTab: React.FC<Props> = ({
         </div>
 
         {preview && (
-          <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div className="sb-row-head">
+          <div className="sb-stack" style={{ gap: 10 }}>
+            <div className="sb-item-line">
               <input
                 className="sb-input"
                 style={{ maxWidth: 200 }}
                 value={customName}
                 onChange={(e) => setCustomName(e.target.value)}
               />
-              <span className="sb-badge">{preview.estimatedTokens}t</span>
-              {preview.permissions.map((p) => (
-                <span key={p} className={`sb-perm ${p}`}>{p.toUpperCase()}</span>
-              ))}
+              <span className="sb-num">{preview.estimatedTokens}t</span>
               {preview.blockedHighRisk ? (
                 <span className="sb-badge danger">RISK ({preview.issues.length})</span>
               ) : (
@@ -90,20 +87,20 @@ export const HubSyncTab: React.FC<Props> = ({
             </div>
 
             {preview.issues.length > 0 && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <div className="sb-list">
                 {preview.issues.map((iss, i) => (
-                  <div key={i} className="sb-path" style={{ color: 'var(--lg-danger)' }}>
+                  <div key={i} className="sb-mono" style={{ color: 'var(--danger)' }}>
                     [{iss.code}] {iss.message}
                   </div>
                 ))}
               </div>
             )}
 
-            <div className="sb-sync-grid">
+            <div className="sb-pill-wrap">
               {SYNC_TOOLS.map((tool) => (
                 <button
                   key={tool}
-                  className={`sb-btn sm ${syncTargets.includes(tool) ? 'primary' : ''}`}
+                  className={`sb-chip ${syncTargets.includes(tool) ? 'active' : ''}`}
                   onClick={() => toggleTarget(tool)}
                 >
                   +{tool}
@@ -121,50 +118,60 @@ export const HubSyncTab: React.FC<Props> = ({
             </div>
           </div>
         )}
-      </div>
+      </section>
 
       {records.length > 0 && (
-        <div className="sb-card" style={{ marginBottom: 0 }}>
-          <div className="sb-row-head" style={{ marginBottom: 8 }}>
-            <strong>{t.hubSyncTitle}</strong>
-            <span className="sb-badge">{records.length}</span>
-          </div>
-          {records.map((r) => (
-            <div key={r.id} className="sb-row" style={{ marginBottom: 6 }}>
-              <div className="sb-row-main">
-                <div className="sb-row-head">
-                  <span className="sb-name">{r.skillName}</span>
-                  <span className="sb-badge tool">{r.targetTool}</span>
-                  <span className="sb-badge">{r.mode}</span>
-                </div>
-                <div className="sb-path">{r.targetPath}</div>
-              </div>
-              <button className="sb-btn sm" disabled={busy} onClick={() => void onUnsync(r.id)}>
-                {t.hubUnsync}
-              </button>
+        <section className="sb-card">
+          <div className="sb-card-head">
+            <div className="sb-card-title">
+              <span>{t.hubSyncTitle}</span>
+              <span className="sb-badge">{records.length}</span>
             </div>
-          ))}
-        </div>
+          </div>
+          <div className="sb-list">
+            {records.map((r) => (
+              <div key={r.id} className="sb-item-row">
+                <div className="sb-item-main">
+                  <div className="sb-item-line">
+                    <span className="sb-name">{r.skillName}</span>
+                    <span className="sb-badge tool">{r.targetTool}</span>
+                    <span className="sb-badge">{r.mode}</span>
+                  </div>
+                  <div className="sb-mono">{r.targetPath}</div>
+                </div>
+                <div className="sb-item-ctrl">
+                  <button className="sb-btn sm" disabled={busy} onClick={() => void onUnsync(r.id)}>
+                    {t.hubUnsync}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
       )}
 
       {installed.length > 0 && (
-        <div className="sb-card" style={{ marginBottom: 0 }}>
-          <div className="sb-row-head" style={{ marginBottom: 8 }}>
-            <strong>Hub</strong>
-            <span className="sb-badge">{installed.length}</span>
-          </div>
-          {installed.map((item) => (
-            <div key={item.name} className="sb-row" style={{ marginBottom: 6 }}>
-              <div className="sb-row-main">
-                <div className="sb-row-head">
-                  <span className="sb-name">{item.name}</span>
-                  <span className="sb-badge">{item.installedAt.slice(0, 10)}</span>
-                </div>
-                <div className="sb-path">{item.sourceUrl}</div>
-              </div>
+        <section className="sb-card">
+          <div className="sb-card-head">
+            <div className="sb-card-title">
+              <span>Hub</span>
+              <span className="sb-badge">{installed.length}</span>
             </div>
-          ))}
-        </div>
+          </div>
+          <div className="sb-list">
+            {installed.map((item) => (
+              <div key={item.name} className="sb-item-row">
+                <div className="sb-item-main">
+                  <div className="sb-item-line">
+                    <span className="sb-name">{item.name}</span>
+                    <span className="sb-num">{item.installedAt.slice(0, 10)}</span>
+                  </div>
+                  <div className="sb-mono">{item.sourceUrl}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
       )}
     </div>
   );

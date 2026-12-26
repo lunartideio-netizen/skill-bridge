@@ -14,11 +14,11 @@ interface Props {
   onBorrow: (skill: CompactSkill) => void;
 }
 
-const ITEM_HEIGHT = 76;
+const ITEM_STRIDE = 88;
+const ITEM_GAP = 8;
 const OVERSCAN = 8;
 
 const PERM_LABEL: Record<string, string> = {
-  read: 'R',
   write: 'W',
   shell: 'SH',
   network: 'NET',
@@ -38,12 +38,12 @@ export const VirtualSkillList: React.FC<Props> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
-  const [viewportHeight, setViewportHeight] = useState(460);
+  const [viewportHeight, setViewportHeight] = useState(520);
 
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    const update = () => setViewportHeight(el.clientHeight || 460);
+    const update = () => setViewportHeight(el.clientHeight || 520);
     update();
     if (typeof ResizeObserver !== 'undefined') {
       const ro = new ResizeObserver(update);
@@ -56,8 +56,8 @@ export const VirtualSkillList: React.FC<Props> = ({
   useEffect(() => {
     const el = containerRef.current;
     if (!el || selectedIndex < 0) return;
-    const itemTop = selectedIndex * ITEM_HEIGHT;
-    const itemBottom = itemTop + ITEM_HEIGHT;
+    const itemTop = selectedIndex * ITEM_STRIDE;
+    const itemBottom = itemTop + ITEM_STRIDE;
     if (itemTop < el.scrollTop) {
       el.scrollTop = itemTop;
     } else if (itemBottom > el.scrollTop + el.clientHeight) {
@@ -66,12 +66,12 @@ export const VirtualSkillList: React.FC<Props> = ({
   }, [selectedIndex]);
 
   if (skills.length === 0) {
-    return <div className="sb-empty-line">{t.empty}</div>;
+    return <div className="sb-empty">{t.empty}</div>;
   }
 
-  const totalHeight = skills.length * ITEM_HEIGHT;
-  const startIdx = Math.max(0, Math.floor(scrollTop / ITEM_HEIGHT) - OVERSCAN);
-  const endIdx = Math.min(skills.length, Math.ceil((scrollTop + viewportHeight) / ITEM_HEIGHT) + OVERSCAN);
+  const totalHeight = skills.length * ITEM_STRIDE;
+  const startIdx = Math.max(0, Math.floor(scrollTop / ITEM_STRIDE) - OVERSCAN);
+  const endIdx = Math.min(skills.length, Math.ceil((scrollTop + viewportHeight) / ITEM_STRIDE) + OVERSCAN);
   const visible = skills.slice(startIdx, endIdx);
 
   return (
@@ -89,41 +89,46 @@ export const VirtualSkillList: React.FC<Props> = ({
             (scope === 'workspace' && s.mountMode === 'native-workspace');
           const isCrit = s.risk === 'critical';
           const isSelected = idx === selectedIndex;
+          const perms = (s.permissions ?? [])
+            .filter((p) => p !== 'read')
+            .map((p) => PERM_LABEL[p] ?? p);
 
           return (
             <div
               key={s.id}
-              className={`sb-vrow ${isSelected ? 'selected' : ''}`}
-              style={{ top: idx * ITEM_HEIGHT, height: ITEM_HEIGHT - 6 }}
-              onClick={() => onSelectIndex(idx)}
-              onDoubleClick={() => onOpenDetail(s.id)}
+              className={`sb-vrow ${isSelected ? 'selected' : ''} ${active ? 'is-active' : ''}`}
+              style={{ top: idx * ITEM_STRIDE, height: ITEM_STRIDE - ITEM_GAP }}
+              onClick={() => {
+                onSelectIndex(idx);
+                onOpenDetail(s.id);
+              }}
             >
-              <div className="sb-row-main" onClick={() => onOpenDetail(s.id)}>
-                <div className="sb-row-head">
+              <div className="sb-vrow-left">
+                <div className="sb-vrow-top">
                   <span className="sb-name">{s.name}</span>
-                  {s.tools.slice(0, 2).map((tool) => (
-                    <span key={tool} className="sb-badge tool">{tool}</span>
-                  ))}
-                  {s.tools.length > 2 && <span className="sb-badge">+{s.tools.length - 2}</span>}
-                  {s.permissions?.filter((p) => p !== 'read').slice(0, 3).map((p) => (
-                    <span key={p} className={`sb-perm ${p}`}>{PERM_LABEL[p] ?? p}</span>
-                  ))}
-                  <span className="sb-badge">{s.tokens}t</span>
-                  {s.installedAt && <span className="sb-badge">{s.installedAt}</span>}
-                  {s.useCount > 0 && <span className="sb-badge ok">×{s.useCount}</span>}
-                  {s.divergentCount > 0 && <span className="sb-badge warn">DIFF</span>}
                   {isCrit && <span className="sb-badge danger">RISK</span>}
+                  {s.divergentCount > 0 && <span className="sb-badge warn">DIFF</span>}
+                  {s.useCount > 0 && <span className="sb-badge ok">×{s.useCount}</span>}
                 </div>
-                <div className="sb-desc-1line">{s.description || '—'}</div>
+
+                <div className="sb-desc">{s.description || '—'}</div>
+
+                <div className="sb-meta-line">
+                  <span className="sb-meta-tool">
+                    {s.tools[0] ?? 'local'}
+                    {s.tools.length > 1 ? ` +${s.tools.length - 1}` : ''}
+                  </span>
+                  <span>{s.tokens}t</span>
+                  {s.installedAt && <span>{s.installedAt}</span>}
+                  {perms.length > 0 && <span className="sb-meta-perm">{perms.join(' · ')}</span>}
+                </div>
               </div>
-              <div className="sb-row-ctrl">
+
+              <div className="sb-vrow-right" onClick={(e) => e.stopPropagation()}>
                 <button
-                  className="sb-btn sm"
+                  className="sb-btn sm ghost"
                   disabled={busy || isCrit}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onBorrow(s);
-                  }}
+                  onClick={() => onBorrow(s)}
                 >
                   {t.borrowNow}
                 </button>
@@ -133,24 +138,19 @@ export const VirtualSkillList: React.FC<Props> = ({
                   <button
                     className="sb-btn sm danger"
                     disabled={busy}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onToggle(s, true);
-                    }}
+                    onClick={() => onToggle(s, true)}
                   >
                     {t.unlockEnable}
                   </button>
                 ) : (
                   <button
-                    className={`sb-btn sm ${active ? 'primary' : ''}`}
+                    className={`sb-switch ${active ? 'on' : ''}`}
+                    role="switch"
+                    aria-checked={active}
+                    aria-label={s.name}
                     disabled={busy}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onToggle(s, false);
-                    }}
-                  >
-                    {active ? t.disable : t.enable}
-                  </button>
+                    onClick={() => onToggle(s, false)}
+                  />
                 )}
               </div>
             </div>

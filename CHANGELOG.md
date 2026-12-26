@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.1.0] - 2026-12-26
+
+### Changed
+- **Complete UI Redesign (Hallmark + Liquid Glass)**: Rebuilt `src/ui/styles.css` and all 6 UI components from scratch with locked semantic tokens, strict native form control reset, 4px/8px spacing grid, single-row budget header, horizontally scrollable source filter rail, macOS toggle switches, and crisp narrow-pane responsiveness.
+- **Docs**: Updated bilingual `README.md` & `README.zh-CN.md` for all v2 capabilities and CLI commands.
+- **Tests**: Added automated CSS class coverage guard preventing unstyled class regressions.
+
 ## [2.0.1] - 2026-12-26
 
 ### Fixed

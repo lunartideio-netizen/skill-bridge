@@ -554,7 +554,7 @@ describe('10-Environment Cross-Machine E2E Matrix', () => {
       try {
         send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '1' } } });
         const initRes = await waitForId(1);
-        expect((initRes.result as { serverInfo?: { version?: string } })?.serverInfo?.version).toMatch(/^2\.0\./);
+        expect((initRes.result as { serverInfo?: { version?: string } })?.serverInfo?.version).toMatch(/^2\./);
 
         send({ jsonrpc: '2.0', id: 2, method: 'resources/read', params: { uri: 'ui://skill-bridge/app.html' } });
         const uiRes = await waitForId(2);
@@ -609,5 +609,24 @@ describe('10-Environment Cross-Machine E2E Matrix', () => {
     expect(diag.brokenSymlinks.length).toBeGreaterThanOrEqual(1);
     expect(diag.parseErrors.length).toBeGreaterThanOrEqual(1);
     svc.watcher.close();
+  });
+
+  it('UI CSS guard: every sb-/lg- class used in TSX exists in styles.css', () => {
+    const css = fs.readFileSync(path.join(REPO_ROOT, 'src', 'ui', 'styles.css'), 'utf8');
+    const compDir = path.join(REPO_ROOT, 'src', 'ui', 'components');
+    const files = [
+      path.join(REPO_ROOT, 'src', 'ui', 'App.tsx'),
+      ...fs.readdirSync(compDir).filter((f) => f.endsWith('.tsx')).map((f) => path.join(compDir, f)),
+    ];
+    const missing: string[] = [];
+    for (const f of files) {
+      const txt = fs.readFileSync(f, 'utf8');
+      for (const m of txt.matchAll(/className=\{?[`"']([^`"'{}$]+)[`"']/g)) {
+        for (const cls of m[1]!.split(/\s+/).filter((c) => c.startsWith('sb-') || c.startsWith('lg-'))) {
+          if (!css.includes(`.${cls}`)) missing.push(`${cls} (${path.basename(f)})`);
+        }
+      }
+    }
+    expect(missing).toEqual([]);
   });
 });

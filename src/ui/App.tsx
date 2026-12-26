@@ -39,6 +39,27 @@ function toFileUri(filePath: string): string {
   return `file:///${encodePath(normalized)}`;
 }
 
+const SearchSvg = () => (
+  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="11" cy="11" r="7" />
+    <path d="m20 20-3.5-3.5" />
+  </svg>
+);
+
+const RefreshSvg = () => (
+  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+    <polyline points="21 3 21 9 15 9" />
+  </svg>
+);
+
+const DockSvg = () => (
+  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M5 12h14" />
+    <path d="m13 6 6 6-6 6" />
+  </svg>
+);
+
 export const SkillBridgeApp: React.FC<AppProps> = ({ app, initialData, hostLocale, hostTheme }) => {
   const [locale, setLocale] = useState<Locale>(() => detectLocale(hostLocale));
   const [data, setData] = useState<HubData | null>(initialData);
@@ -73,7 +94,7 @@ export const SkillBridgeApp: React.FC<AppProps> = ({ app, initialData, hostLocal
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2800);
+    setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2600);
   }, []);
 
   useEffect(() => {
@@ -124,7 +145,6 @@ export const SkillBridgeApp: React.FC<AppProps> = ({ app, initialData, hostLocal
     if (!data) void refresh(false);
   }, [data, refresh]);
 
-  // Lightweight live watcher revision check
   useEffect(() => {
     const timer = setInterval(async () => {
       if (document.hidden || busy) return;
@@ -214,7 +234,6 @@ export const SkillBridgeApp: React.FC<AppProps> = ({ app, initialData, hostLocal
     [app, notify],
   );
 
-  // Keyboard shortcuts: / search, Esc close, j/k navigate, Enter detail, Space toggle
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -262,7 +281,7 @@ export const SkillBridgeApp: React.FC<AppProps> = ({ app, initialData, hostLocal
 
   if (!data) {
     return (
-      <div className="sb-shell" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+      <div className="sb-shell" style={{ alignItems: 'center', justifyContent: 'center' }}>
         <span className="sb-badge">{t.loading}</span>
       </div>
     );
@@ -270,14 +289,15 @@ export const SkillBridgeApp: React.FC<AppProps> = ({ app, initialData, hostLocal
 
   const s = data.summary;
   const activeCount = scope === 'global' ? s.activeGlobalCount : s.activeWorkspaceCount;
-  const budgetColor = s.budgetPercent > 100 ? 'var(--lg-danger)' : s.budgetPercent > 75 ? 'var(--lg-warn)' : 'var(--lg-ok)';
+  const budgetColor = s.budgetPercent > 100 ? 'var(--danger)' : s.budgetPercent > 75 ? 'var(--warn)' : 'var(--ok)';
   const topTools = Object.entries(s.toolCounts).sort((a, b) => b[1] - a[1]);
+  const alertCount = (s.countsBySeverity.critical ?? 0) + (s.countsBySeverity.warn ?? 0);
 
   if (docked) {
     return (
       <div className="lg-stage">
         <div className="lg-edge-anchor">
-          <div className="lg-dock expanded">
+          <div className="lg-dock">
             <button className="lg-ring-btn" onClick={() => setDocked(false)} title={t.expandFull}>
               <svg width="32" height="32" viewBox="0 0 36 36">
                 <circle cx="18" cy="18" r="14" fill="none" stroke="rgba(255,255,255,0.12)" strokeWidth="2.6" />
@@ -304,89 +324,82 @@ export const SkillBridgeApp: React.FC<AppProps> = ({ app, initialData, hostLocal
 
   return (
     <div className="sb-shell">
-      <div className="sb-topbar">
-        <div className="sb-brand">
+      <header className="sb-header">
+        <div className="sb-header-left">
           <span className="sb-title">{t.title}</span>
-          {data.watcher && data.watcher.watchingCount > 0 && (
-            <span className="sb-badge" title={`${data.watcher.watchingCount} roots`}>
-              <span className="sb-live-dot" style={{ marginRight: 4 }} />
-              {t.liveWatch}
+          <span className="sb-budget-pill" title={`${activeCount} active / ${s.totalSkills}`}>
+            <span className="sb-budget-dot" style={{ background: budgetColor }} />
+            <span className="sb-budget-num" style={{ color: budgetColor }}>{s.budgetPercent}%</span>
+            <span className="sb-budget-sub">
+              {s.activeEstimatedTokens}/{s.budgetLimitTokens}t · {activeCount}
             </span>
-          )}
-          {data.autopilot?.enabled && <span className="sb-badge ok">AP</span>}
+          </span>
         </div>
-        <div className="sb-top-actions">
-          <div className="sb-seg">
-            <button className={scope === 'global' ? 'active' : ''} onClick={() => setScope('global')}>
+
+        <div className="sb-header-right">
+          <div className="sb-seg" role="tablist">
+            <button
+              className={`sb-seg-btn ${scope === 'global' ? 'active' : ''}`}
+              onClick={() => setScope('global')}
+            >
               {t.scopeGlobal}
             </button>
             <button
-              className={scope === 'workspace' ? 'active' : ''}
+              className={`sb-seg-btn ${scope === 'workspace' ? 'active' : ''}`}
               disabled={!data.workspacePath}
               onClick={() => setScope('workspace')}
             >
               {t.scopeWorkspace}
             </button>
           </div>
-          <button className="sb-btn sm" disabled={busy} onClick={() => void refresh(true)}>
-            ↻
+          <button className="sb-icon-btn" disabled={busy} onClick={() => void refresh(true)} title={t.refresh}>
+            <RefreshSvg />
           </button>
-          <button className="sb-btn sm" onClick={() => setLocale((l) => (l === 'zh' ? 'en' : 'zh'))}>
+          <button className="sb-icon-btn" onClick={() => setLocale((l) => (l === 'zh' ? 'en' : 'zh'))}>
             {locale === 'zh' ? 'EN' : '中'}
           </button>
-          <button className="sb-btn sm" onClick={() => setDocked(true)} title={t.collapseToEdge}>
-            ⇥
+          <button className="sb-icon-btn" onClick={() => setDocked(true)} title={t.collapseToEdge}>
+            <DockSvg />
           </button>
         </div>
-      </div>
+      </header>
 
-      <div className="sb-kpi-grid">
-        <div className="sb-kpi-card">
-          <div className="sb-kpi-label">{t.budgetLabel}</div>
-          <div className="sb-kpi-val" style={{ color: budgetColor }}>
-            {s.budgetPercent}% <span className="sb-kpi-sub">{s.activeEstimatedTokens}/{s.budgetLimitTokens}t</span>
-          </div>
-          <div className="sb-bar">
-            <div className="sb-bar-fill" style={{ width: `${Math.min(100, s.budgetPercent)}%`, background: budgetColor }} />
-          </div>
-        </div>
-        <div className="sb-kpi-card">
-          <div className="sb-kpi-label">{t.activeCount} / {t.totalFound}</div>
-          <div className="sb-kpi-val">
-            {activeCount} <span className="sb-kpi-sub">/ {s.totalSkills}</span>
-          </div>
-        </div>
-        <div className="sb-kpi-card">
-          <div className="sb-kpi-label">{t.secAttention}</div>
-          <div className="sb-kpi-val" style={{ color: (s.countsBySeverity.critical ?? 0) > 0 ? 'var(--lg-danger)' : undefined }}>
-            {s.countsBySeverity.critical ?? 0}{' '}
-            <span className="sb-kpi-sub">crit · {data.diagnostics.durationMs}ms</span>
-          </div>
-        </div>
-      </div>
-
-      <div className="sb-tabs">
+      <nav className="sb-nav">
         <button className={`sb-tab ${tab === 'skills' ? 'active' : ''}`} onClick={() => setTab('skills')}>
-          {t.tabSkills} ({s.totalSkills})
+          <span>{t.tabSkills}</span>
+          <span className="sb-tab-count">{s.totalSkills}</span>
         </button>
         <button className={`sb-tab ${tab === 'presets' ? 'active' : ''}`} onClick={() => setTab('presets')}>
-          {t.tabPresets} ({data.presets.length})
+          <span>{t.tabPresets}</span>
+          {data.presets.length > 0 && <span className="sb-tab-count">{data.presets.length}</span>}
         </button>
         <button className={`sb-tab ${tab === 'hub' ? 'active' : ''}`} onClick={() => setTab('hub')}>
-          {t.tabHub} ({data.hubSyncState?.syncRecords.length ?? 0})
+          <span>{t.tabHub}</span>
+          {(data.hubSyncState?.syncRecords.length ?? 0) > 0 && (
+            <span className="sb-tab-count">{data.hubSyncState!.syncRecords.length}</span>
+          )}
         </button>
         <button className={`sb-tab ${tab === 'audit' ? 'active' : ''}`} onClick={() => setTab('audit')}>
-          {t.tabAudit} ({(s.countsBySeverity.critical ?? 0) + (s.countsBySeverity.warn ?? 0)})
+          <span>{t.tabAudit}</span>
+          {alertCount > 0 && (
+            <span className={`sb-tab-count ${(s.countsBySeverity.critical ?? 0) > 0 ? 'alert' : ''}`}>
+              {alertCount}
+            </span>
+          )}
         </button>
         <button className={`sb-tab ${tab === 'vault' ? 'active' : ''}`} onClick={() => setTab('vault')}>
-          {t.tabVault} ({data.vaultSummary.archivableCount})
+          <span>{t.tabVault}</span>
+          {data.vaultSummary.archivableCount > 0 && (
+            <span className="sb-tab-count">{data.vaultSummary.archivableCount}</span>
+          )}
         </button>
         <button className={`sb-tab ${tab === 'eval' ? 'active' : ''}`} onClick={() => setTab('eval')}>
-          {t.tabEval} ({data.evalHistory?.length ?? 0})
+          <span>{t.tabEval}</span>
+          {(data.evalHistory?.length ?? 0) > 0 && <span className="sb-tab-count">{data.evalHistory!.length}</span>}
         </button>
-      </div>
+      </nav>
 
-      <div className="sb-body">
+      <main className={`sb-body ${tab === 'skills' ? 'skills-mode' : ''}`}>
         {data.vaultSummary.archivableCount > 20 && tab !== 'vault' && (
           <div className="sb-banner">
             <span>
@@ -400,21 +413,24 @@ export const SkillBridgeApp: React.FC<AppProps> = ({ app, initialData, hostLocal
 
         {tab === 'skills' && (
           <>
-            <div style={{ display: 'flex', gap: 6, marginBottom: 8, flexWrap: 'wrap' }}>
-              <input
-                ref={searchRef}
-                className="sb-input"
-                style={{ flex: '1 1 160px' }}
-                placeholder={t.searchPlaceholder}
-                value={search}
-                onChange={(e) => {
-                  setSearch(e.target.value);
-                  setSelectedIdx(-1);
-                }}
-              />
+            <div className="sb-toolbar">
+              <div className="sb-search-box">
+                <span className="sb-search-ico"><SearchSvg /></span>
+                <input
+                  ref={searchRef}
+                  className="sb-input"
+                  placeholder={t.searchPlaceholder}
+                  value={search}
+                  onChange={(e) => {
+                    setSearch(e.target.value);
+                    setSelectedIdx(-1);
+                  }}
+                />
+                {!search && <span className="sb-kbd">/</span>}
+              </div>
+
               <select
-                className="sb-input"
-                style={{ width: 'auto' }}
+                className="sb-select"
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value as 'all' | 'active' | 'risk' | 'rec')}
               >
@@ -423,9 +439,9 @@ export const SkillBridgeApp: React.FC<AppProps> = ({ app, initialData, hostLocal
                 <option value="rec">{t.secRecommended} ({data.recommendation.recommendedSkillIds.length})</option>
                 <option value="risk">{t.secAttention}</option>
               </select>
+
               <select
-                className="sb-input"
-                style={{ width: 'auto' }}
+                className="sb-select"
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value as SortKey)}
               >
@@ -437,12 +453,13 @@ export const SkillBridgeApp: React.FC<AppProps> = ({ app, initialData, hostLocal
               </select>
             </div>
 
-            <div className="sb-chips" style={{ marginBottom: 8 }}>
+            <div className="sb-filter-rail">
               <button
                 className={`sb-chip ${toolFilter === 'all' ? 'active' : ''}`}
                 onClick={() => setToolFilter('all')}
               >
-                {t.allSources} ({s.totalSkills})
+                <span>{t.allSources}</span>
+                <span className="sb-chip-n">{s.totalSkills}</span>
               </button>
               {topTools.map(([tool, count]) => (
                 <button
@@ -450,12 +467,13 @@ export const SkillBridgeApp: React.FC<AppProps> = ({ app, initialData, hostLocal
                   className={`sb-chip ${toolFilter === tool ? 'active' : ''}`}
                   onClick={() => setToolFilter(tool)}
                 >
-                  {tool} ({count})
+                  <span>{tool.replace(/^discovered:/, '')}</span>
+                  <span className="sb-chip-n">{count}</span>
                 </button>
               ))}
               {data.recommendation.recommendedSkillIds.length > 0 && (
                 <button
-                  className="sb-chip"
+                  className="sb-chip accent"
                   disabled={busy}
                   onClick={async () => {
                     setBusy(true);
@@ -467,7 +485,8 @@ export const SkillBridgeApp: React.FC<AppProps> = ({ app, initialData, hostLocal
                     setBusy(false);
                   }}
                 >
-                  +{t.enableRecommended} ({data.recommendation.recommendedSkillIds.length})
+                  <span>+{t.enableRecommended}</span>
+                  <span className="sb-chip-n">{data.recommendation.recommendedSkillIds.length}</span>
                 </button>
               )}
             </div>
@@ -687,7 +706,7 @@ export const SkillBridgeApp: React.FC<AppProps> = ({ app, initialData, hostLocal
             }}
           />
         )}
-      </div>
+      </main>
 
       {detail && (
         <DetailDrawer

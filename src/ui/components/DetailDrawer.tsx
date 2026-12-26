@@ -57,30 +57,32 @@ export const DetailDrawer: React.FC<Props> = ({
 
   return (
     <div className="sb-drawer-backdrop" onClick={onClose}>
-      <div className="sb-drawer" onClick={(e) => e.stopPropagation()}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-          <strong style={{ fontSize: 14 }}>{detail.skill.name}</strong>
-          <div style={{ display: 'flex', gap: 6 }}>
+      <aside className="sb-drawer" onClick={(e) => e.stopPropagation()}>
+        <div className="sb-card-head">
+          <div className="sb-card-title" style={{ fontSize: 15 }}>
+            <span>{detail.skill.name}</span>
+          </div>
+          <div className="sb-item-ctrl">
             <button className="sb-btn sm" onClick={() => onOpenFile(detail.skill.canonicalPath)}>
               {t.openFile}
             </button>
-            <button className="sb-btn sm" onClick={onClose}>
-              {t.close}
+            <button className="sb-btn sm ghost" onClick={onClose}>
+              ✕
             </button>
           </div>
         </div>
 
-        <div className="sb-path">{detail.skill.canonicalPath}</div>
+        <div className="sb-mono">{detail.skill.canonicalPath}</div>
 
-        <div className="sb-sync-grid">
+        <div className="sb-pill-wrap">
           {detail.skill.sourceRefs.map((r, i) => (
             <span key={i} className="sb-badge tool">
-              {r.tool}·{r.scope}
-              {r.isSymlink ? '↗' : ''}
+              {r.tool} · {r.scope}
+              {r.isSymlink ? ' ↗' : ''}
             </span>
           ))}
           {(detail.skill.permissions ?? []).map((p) => (
-            <span key={p} className={`sb-perm ${p}`}>{p.toUpperCase()}</span>
+            <span key={p} className="sb-badge">{p.toUpperCase()}</span>
           ))}
           {detail.skill.installedAtMs ? (
             <span className="sb-badge">
@@ -94,7 +96,7 @@ export const DetailDrawer: React.FC<Props> = ({
           ) : null}
         </div>
 
-        <div className="sb-tabs" style={{ padding: 0, borderBottom: 'none' }}>
+        <div className="sb-nav" style={{ padding: 0, borderBottom: 'none' }}>
           <button className={`sb-tab ${tab === 'raw' ? 'active' : ''}`} onClick={() => setTab('raw')}>
             {t.detailRaw}
           </button>
@@ -104,7 +106,8 @@ export const DetailDrawer: React.FC<Props> = ({
             </button>
           )}
           <button className={`sb-tab ${tab === 'issues' ? 'active' : ''}`} onClick={() => setTab('issues')}>
-            {t.detailIssues} ({detail.issues.length})
+            {t.detailIssues}
+            <span className="sb-tab-count">{detail.issues.length}</span>
           </button>
           {copies.length > 0 && (
             <button
@@ -114,7 +117,8 @@ export const DetailDrawer: React.FC<Props> = ({
                 if (!diff && copies[0]) void handleDiff(copies[0].path);
               }}
             >
-              {t.detailDiff} ({copies.length})
+              {t.detailDiff}
+              <span className="sb-tab-count">{copies.length}</span>
             </button>
           )}
           <button className={`sb-tab ${tab === 'sync' ? 'active' : ''}`} onClick={() => setTab('sync')}>
@@ -126,8 +130,8 @@ export const DetailDrawer: React.FC<Props> = ({
         {tab === 'adapted' && detail.adaptedPreview && <pre className="sb-pre">{detail.adaptedPreview}</pre>}
 
         {tab === 'issues' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+          <div className="sb-stack">
+            <div className="sb-item-line">
               <button className="sb-btn sm primary" disabled={busy} onClick={() => void handleOptimize()}>
                 {t.optimizeBtn}
               </button>
@@ -144,15 +148,14 @@ export const DetailDrawer: React.FC<Props> = ({
             </div>
 
             {opt && (
-              <div className="sb-card" style={{ marginBottom: 0 }}>
+              <div className="sb-card">
                 <textarea
-                  className="sb-input"
+                  className="sb-textarea"
                   rows={3}
                   value={optText}
                   onChange={(e) => setOptText(e.target.value)}
-                  style={{ width: '100%', resize: 'vertical' }}
                 />
-                <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 6 }}>
+                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                   <button
                     className="sb-btn sm primary"
                     disabled={busy || !optText.trim()}
@@ -165,30 +168,34 @@ export const DetailDrawer: React.FC<Props> = ({
             )}
 
             {detail.issues.length === 0 ? (
-              <div className="sb-badge ok">{t.noIssues}</div>
+              <div><span className="sb-badge ok">{t.noIssues}</span></div>
             ) : (
-              detail.issues.map((iss, i) => (
-                <div key={i} className="sb-card" style={{ marginBottom: 0, padding: '8px 10px' }}>
-                  <div className="sb-row-head">
-                    <span className={`sb-badge ${iss.severity === 'critical' ? 'danger' : iss.severity === 'warn' ? 'warn' : ''}`}>
-                      {iss.code}
-                    </span>
-                    <span style={{ fontSize: 12 }}>{iss.message}</span>
+              <div className="sb-list">
+                {detail.issues.map((iss, i) => (
+                  <div key={i} className="sb-item-row">
+                    <div className="sb-item-main">
+                      <div className="sb-item-line">
+                        <span className={`sb-badge ${iss.severity === 'critical' ? 'danger' : iss.severity === 'warn' ? 'warn' : ''}`}>
+                          {iss.code}
+                        </span>
+                        <span style={{ fontSize: 12 }}>{iss.message}</span>
+                      </div>
+                      {iss.evidence && <div className="sb-mono">{iss.evidence}</div>}
+                    </div>
                   </div>
-                  {iss.evidence && <div className="sb-path">{iss.evidence}</div>}
-                </div>
-              ))
+                ))}
+              </div>
             )}
           </div>
         )}
 
         {tab === 'diff' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div className="sb-sync-grid">
+          <div className="sb-stack">
+            <div className="sb-pill-wrap">
               {copies.map((c) => (
                 <button
                   key={c.path}
-                  className={`sb-btn sm ${diff?.rightPath === c.path ? 'primary' : ''}`}
+                  className={`sb-chip ${diff?.rightPath === c.path ? 'active' : ''}`}
                   onClick={() => void handleDiff(c.path)}
                 >
                   {c.tool} · {c.contentHash.slice(0, 7)}
@@ -209,22 +216,21 @@ export const DetailDrawer: React.FC<Props> = ({
         )}
 
         {tab === 'sync' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <div className="sb-sync-grid">
+          <div className="sb-stack">
+            <div className="sb-pill-wrap">
               {SYNC_TOOLS.map((tool) => (
                 <button
                   key={tool}
-                  className={`sb-btn sm ${syncTargets.includes(tool) ? 'primary' : ''}`}
+                  className={`sb-chip ${syncTargets.includes(tool) ? 'active' : ''}`}
                   onClick={() => toggleTarget(tool)}
                 >
                   {tool}
                 </button>
               ))}
             </div>
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <div className="sb-form-row">
               <select
-                className="sb-input"
-                style={{ width: 'auto' }}
+                className="sb-select"
                 value={syncMode}
                 onChange={(e) => setSyncMode(e.target.value as 'symlink' | 'copy')}
               >
@@ -232,7 +238,7 @@ export const DetailDrawer: React.FC<Props> = ({
                 <option value="copy">copy</option>
               </select>
               <button
-                className="sb-btn sm primary"
+                className="sb-btn primary"
                 disabled={busy || syncTargets.length === 0}
                 onClick={() => void onSyncSkill(detail.skill.canonicalId, syncTargets, syncMode)}
               >
@@ -241,7 +247,7 @@ export const DetailDrawer: React.FC<Props> = ({
             </div>
           </div>
         )}
-      </div>
+      </aside>
     </div>
   );
 };
