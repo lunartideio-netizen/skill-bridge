@@ -37,6 +37,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: |
-            skill-bridge-${GITHUB_REF_NAME}.tar.gz
-            skill-bridge-${GITHUB_REF_NAME}.zip
+            skill-bridge-${{ github.ref_name }}.tar.gz
+            skill-bridge-${{ github.ref_name }}.zip
