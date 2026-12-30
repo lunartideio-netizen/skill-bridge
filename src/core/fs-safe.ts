@@ -286,6 +286,71 @@ export function safeAtomicWrite(
   throw lastErr;
 }
 
+/**
+ * Resilient JSON reader: if `targetPath` is corrupted/truncated on disk,
+ * quarantines the bad file as `<name>.corrupt-<ts>` and automatically recovers
+ * from the newest valid rotating backup in `backupDir` (if available).
+ */
+export function safeReadJsonWithBackup<T>(
+  targetPath: string,
+  options: {
+    fallback: () => T;
+    backupDir?: string;
+    validate?: (val: unknown) => val is T;
+  },
+): T {
+  const isValid = options.validate ?? ((v: unknown): v is T => v !== null && typeof v === 'object');
+
+  if (fs.existsSync(targetPath)) {
+    try {
+      const parsed: unknown = JSON.parse(fs.readFileSync(targetPath, 'utf8'));
+      if (isValid(parsed)) {
+        return parsed;
+      }
+    } catch {
+      // Quarantine corrupted file so user data isn't silently overwritten without trace
+      try {
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        fs.renameSync(targetPath, `${targetPath}.corrupt-${stamp}`);
+      } catch {
+        // ignore rename error
+      }
+    }
+  }
+
+  // Attempt automatic recovery from newest valid rotating backup
+  if (options.backupDir && fs.existsSync(options.backupDir)) {
+    const base = path.basename(targetPath);
+    try {
+      const baks = fs
+        .readdirSync(options.backupDir)
+        .filter((f) => f.startsWith(`${base}.`) && f.endsWith('.bak'))
+        .sort()
+        .reverse();
+      for (const bak of baks) {
+        try {
+          const raw = fs.readFileSync(path.join(options.backupDir, bak), 'utf8');
+          const parsed: unknown = JSON.parse(raw);
+          if (isValid(parsed)) {
+            try {
+              safeAtomicWrite(targetPath, raw);
+            } catch {
+              // ignore restore write error
+            }
+            return parsed;
+          }
+        } catch {
+          // try older backup
+        }
+      }
+    } catch {
+      // ignore backup scan error
+    }
+  }
+
+  return options.fallback();
+}
+
 export interface LinkOrCopyOptions {
   /** Internal hook for testing EPERM fallback */
   _symlinkFn?: typeof fs.symlinkSync;

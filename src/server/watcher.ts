@@ -24,9 +24,16 @@ export class SkillDirectoryWatcher {
         if (!fs.existsSync(dir)) continue;
         const st = fs.statSync(dir);
         if (!st.isDirectory()) continue;
-        const w = fs.watch(dir, { persistent: false }, () => {
-          this.scheduleNotify();
-        });
+        let w: fs.FSWatcher;
+        try {
+          w = fs.watch(
+            dir,
+            { persistent: false, recursive: process.platform === 'darwin' || process.platform === 'win32' },
+            () => this.scheduleNotify(),
+          );
+        } catch {
+          w = fs.watch(dir, { persistent: false }, () => this.scheduleNotify());
+        }
         w.on('error', () => {
           // Graceful ignore on EPERM / ENOSPC / deleted dir
         });

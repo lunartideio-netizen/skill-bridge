@@ -629,4 +629,57 @@ describe('10-Environment Cross-Machine E2E Matrix', () => {
     }
     expect(missing).toEqual([]);
   });
+
+  it('Antigravity plugin-inner skills are detected as active global plugin skills', async () => {
+    const home = mkTemp('sb-plugin-active-');
+    writeSkill(
+      path.join(home, '.gemini', 'config', 'plugins', 'my-story-plugin', 'skills', 'story-writer'),
+      'story-writer',
+      'Write novels cleanly',
+    );
+    const svc = new SkillBridgeService({
+      dataDir: path.join(home, '.gemini', 'skill-bridge-data'),
+      homeDir: home,
+      env: {},
+    });
+    const hub = await handleToolCall(svc, 'open_skill_hub', { forceRefresh: true });
+    const sc = hub.structuredContent as {
+      summary: { activeGlobalCount: number; activeEstimatedTokens: number };
+      plugins: Array<{ name: string; enabled: boolean; skillCount: number; isSelf: boolean }>;
+      skills: Array<{ name: string; enabledGlobal: boolean; mountMode: string; pluginName?: string }>;
+    };
+    expect(sc.summary.activeGlobalCount).toBe(1);
+    expect(sc.summary.activeEstimatedTokens).toBeGreaterThan(0);
+    expect(sc.skills[0]).toMatchObject({
+      name: 'story-writer',
+      enabledGlobal: true,
+      mountMode: 'plugin',
+      pluginName: 'my-story-plugin',
+    });
+    expect(sc.plugins).toEqual([
+      expect.objectContaining({ name: 'my-story-plugin', enabled: true, skillCount: 1, isSelf: false }),
+    ]);
+
+    // Guardrails: cannot disable self or pass shell metacharacters
+    const selfBlock = await handleToolCall(svc, 'app_toggle_plugin', {
+      pluginName: 'skill-bridge',
+      enable: false,
+    });
+    expect(selfBlock.isError).toBe(true);
+    const badName = await handleToolCall(svc, 'app_toggle_plugin', {
+      pluginName: 'foo; rm -rf /',
+      enable: false,
+    });
+    expect(badName.isError).toBe(true);
+
+    // Single native-global skill toggle OFF -> archives cleanly into Vault
+    writeSkill(path.join(home, '.agents', 'skills', 'solo-native'), 'solo-native', 'Single native skill');
+    svc.invalidateCache();
+    const { scan } = svc.getScan(undefined, true);
+    const nativeSk = scan.skills.find((s) => s.name === 'solo-native')!;
+    const offRes = await handleToolCall(svc, 'app_toggle_native_skill', { skillId: nativeSk.canonicalId });
+    expect(offRes.isError).toBeFalsy();
+    expect(fs.existsSync(path.join(home, '.agents', 'skills', 'solo-native'))).toBe(false);
+    svc.watcher.close();
+  });
 });

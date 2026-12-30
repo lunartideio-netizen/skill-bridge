@@ -28,6 +28,7 @@ export type MountMode =
   | 'adapted'
   | 'native-global'
   | 'native-workspace'
+  | 'plugin'
   | 'unmounted';
 
 export type SkillScope = 'global' | 'workspace';
@@ -81,6 +82,7 @@ export interface SkillRecord {
   installedAtMs: number;
   mtimeMs: number;
   category: string;
+  pluginName?: string;
   contentHash?: string;
   permissions?: SkillPermission[];
   divergentCopies?: SkillCopyVariant[];
@@ -206,6 +208,9 @@ export interface TokenProbeRecord {
   measuredAt: string;
   label: string;
   inputTokens: number;
+  uncachedInputTokens?: number;
+  cacheReadTokens?: number;
+  numTurns?: number;
   outputTokens: number;
   totalTokens: number;
   durationMs: number;
@@ -268,6 +273,9 @@ export interface EvalArmMetrics {
   outputText: string;
   durationMs: number;
   inputTokens: number;
+  uncachedInputTokens?: number;
+  cacheReadTokens?: number;
+  numTurns?: number;
   outputTokens: number;
   totalTokens: number;
   exitCode: number;

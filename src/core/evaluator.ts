@@ -14,7 +14,7 @@ import type {
   SkillRecord,
   TokenProbeRecord,
 } from './types.js';
-import { safeAtomicWrite, withFileLock } from './fs-safe.js';
+import { safeAtomicWrite, safeReadJsonWithBackup, withFileLock } from './fs-safe.js';
 import { estimateTokens } from './parser.js';
 import { prepareWorkspaceLocalCopy } from './adapter.js';
 
@@ -22,6 +22,7 @@ export interface AgyRunnerInput {
   prompt: string;
   cwd: string;
   disableSkills?: boolean;
+  probeOnly?: boolean;
   effort?: 'low' | 'medium' | 'high';
   model?: string;
   timeoutMs?: number;
@@ -129,6 +130,40 @@ export function probeEvalEnvironment(force = false): EvalEnvironmentStatus {
   return result;
 }
 
+function readFirstTurnContextFromTranscript(conversationId: string): {
+  uncachedInput: number;
+  cacheRead: number;
+} | null {
+  if (!/^[a-zA-Z0-9_-]{8,64}$/.test(conversationId)) return null;
+  const transcriptPath = path.join(
+    os.homedir(),
+    '.gemini',
+    'antigravity-cli',
+    'brain',
+    conversationId,
+    '.system_generated',
+    'logs',
+    'transcript.jsonl',
+  );
+  if (!fs.existsSync(transcriptPath)) return null;
+  try {
+    const lines = fs.readFileSync(transcriptPath, 'utf8').split(/\r?\n/);
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const step = JSON.parse(line) as Record<string, unknown>;
+      if (step['source'] === 'MODEL' && typeof step['input_tokens'] === 'number') {
+        return {
+          uncachedInput: Number(step['input_tokens']) || 0,
+          cacheRead: Number(step['cache_read_tokens'] ?? 0) || 0,
+        };
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
 function extractMetricsFromObj(obj: Record<string, unknown>, fallbackDurationMs: number) {
   const textCandidate =
     obj['response'] ?? obj['result'] ?? obj['text'] ?? obj['content'] ?? obj['output'];
@@ -137,17 +172,54 @@ function extractMetricsFromObj(obj: Record<string, unknown>, fallbackDurationMs:
     typeof obj['duration_seconds'] === 'number' && obj['duration_seconds'] > 0
       ? Math.round(obj['duration_seconds'] * 1000)
       : fallbackDurationMs;
+  const numTurns = Math.max(1, Number(obj['num_turns'] ?? 1) || 1);
+  const conversationId = typeof obj['conversation_id'] === 'string' ? obj['conversation_id'] : null;
   const usage = (obj['usage'] ?? obj['stats'] ?? obj['tokens']) as Record<string, unknown> | undefined;
+
+  let uncachedInputTokens = 0;
+  let cacheReadTokens = 0;
   let inputTokens = 0;
   let outputTokens = 0;
   let totalTokens = 0;
+
   if (usage && typeof usage === 'object') {
-    inputTokens = Number(usage['input_tokens'] ?? usage['inputTokens'] ?? usage['promptTokens'] ?? 0) || 0;
-    outputTokens = Number(usage['output_tokens'] ?? usage['outputTokens'] ?? usage['completionTokens'] ?? 0) || 0;
-    totalTokens = Number(usage['total_tokens'] ?? usage['totalTokens'] ?? inputTokens + outputTokens) || 0;
+    uncachedInputTokens =
+      Number(usage['input_tokens'] ?? usage['inputTokens'] ?? usage['promptTokens'] ?? 0) || 0;
+    cacheReadTokens =
+      Number(usage['cache_read_tokens'] ?? usage['cacheReadTokens'] ?? usage['cachedTokens'] ?? 0) || 0;
+    outputTokens =
+      Number(usage['output_tokens'] ?? usage['outputTokens'] ?? usage['completionTokens'] ?? 0) || 0;
+
+    // True single-turn prompt context size = uncached input + cache_read!
+    // If multi-turn occurred, recover exact Turn 1 context from transcript or normalize by numTurns.
+    if (numTurns > 1) {
+      const turn1 = conversationId ? readFirstTurnContextFromTranscript(conversationId) : null;
+      if (turn1) {
+        uncachedInputTokens = turn1.uncachedInput;
+        cacheReadTokens = turn1.cacheRead;
+        inputTokens = turn1.uncachedInput + turn1.cacheRead;
+      } else {
+        inputTokens = Math.round((uncachedInputTokens + cacheReadTokens) / numTurns);
+      }
+    } else {
+      inputTokens = uncachedInputTokens + cacheReadTokens;
+    }
+
+    const rawTotal = Number(usage['total_tokens'] ?? usage['totalTokens'] ?? 0) || 0;
+    totalTokens = Math.max(rawTotal, inputTokens + outputTokens);
   }
   const status = typeof obj['status'] === 'string' ? obj['status'] : null;
-  return { outputText, durationMs, inputTokens, outputTokens, totalTokens, status };
+  return {
+    outputText,
+    durationMs,
+    inputTokens,
+    uncachedInputTokens,
+    cacheReadTokens,
+    numTurns,
+    outputTokens,
+    totalTokens,
+    status,
+  };
 }
 
 /**
@@ -159,6 +231,9 @@ export function parseAgyJsonOutput(stdout: string, durationMs: number, exitCode:
   let outputText = trimmed;
   let finalDurationMs = durationMs;
   let inputTokens = 0;
+  let uncachedInputTokens = 0;
+  let cacheReadTokens = 0;
+  let numTurns = 1;
   let outputTokens = 0;
   let totalTokens = 0;
   let parsedOk = false;
@@ -172,6 +247,9 @@ export function parseAgyJsonOutput(stdout: string, durationMs: number, exitCode:
       if (ex.outputText !== null) outputText = ex.outputText;
       finalDurationMs = ex.durationMs;
       inputTokens = ex.inputTokens;
+      uncachedInputTokens = ex.uncachedInputTokens;
+      cacheReadTokens = ex.cacheReadTokens;
+      numTurns = ex.numTurns;
       outputTokens = ex.outputTokens;
       totalTokens = ex.totalTokens;
       if (ex.status && ex.status !== 'SUCCESS') {
@@ -195,6 +273,9 @@ export function parseAgyJsonOutput(stdout: string, durationMs: number, exitCode:
         if (ex.outputText !== null) outputText = ex.outputText;
         finalDurationMs = ex.durationMs;
         inputTokens = ex.inputTokens;
+        uncachedInputTokens = ex.uncachedInputTokens;
+        cacheReadTokens = ex.cacheReadTokens;
+        numTurns = ex.numTurns;
         outputTokens = ex.outputTokens;
         totalTokens = ex.totalTokens;
         if (ex.status && ex.status !== 'SUCCESS') {
@@ -216,6 +297,9 @@ export function parseAgyJsonOutput(stdout: string, durationMs: number, exitCode:
     outputText,
     durationMs: finalDurationMs,
     inputTokens,
+    uncachedInputTokens,
+    cacheReadTokens,
+    numTurns,
     outputTokens,
     totalTokens,
     exitCode,
@@ -269,11 +353,12 @@ export function createDefaultAgyRunner(agyPath: string): AgyRunnerFn {
       const args = [
         '--output-format',
         'json',
-        '--mode',
-        'plan',
         '--print-timeout',
         `${Math.max(15, Math.floor(timeoutMs / 1000))}s`,
       ];
+      if (!input.probeOnly) {
+        args.push('--mode', 'plan');
+      }
       if (input.disableSkills) {
         args.push('--disable-slash-commands');
       } else {
@@ -822,20 +907,58 @@ export class SkillEvaluator {
     return path.join(path.dirname(this.evalDir), 'token-probes.json');
   }
 
+  private getProbesBackupDir(): string {
+    return path.join(path.dirname(this.evalDir), 'backups');
+  }
+
+  private isValidProbeRecord(r: TokenProbeRecord): boolean {
+    if (!r || typeof r !== 'object') return false;
+    if (r.error) return false;
+    if (!Number.isFinite(r.inputTokens) || r.inputTokens <= 0) return false;
+    // Purge legacy pre-v2.2 partial-cache outliers (where cache_read_tokens wasn't added to input_tokens)
+    if (r.cacheReadTokens === undefined && r.inputTokens < 5000 && !this.customRunner) {
+      return false;
+    }
+    return true;
+  }
+
   listTokenProbes(limit = 10): TokenProbeRecord[] {
     const p = this.getProbesFilePath();
-    if (!fs.existsSync(p)) return [];
-    try {
-      const arr = JSON.parse(fs.readFileSync(p, 'utf8'));
-      return Array.isArray(arr) ? (arr as TokenProbeRecord[]).slice(0, limit) : [];
-    } catch {
-      return [];
+    const arr = safeReadJsonWithBackup<TokenProbeRecord[]>(p, {
+      backupDir: this.getProbesBackupDir(),
+      fallback: () => [],
+      validate: (v): v is TokenProbeRecord[] => Array.isArray(v),
+    });
+    const cleaned = arr.filter((r) => this.isValidProbeRecord(r));
+    if (cleaned.length !== arr.length && fs.existsSync(p)) {
+      try {
+        safeAtomicWrite(p, JSON.stringify(cleaned, null, 2) + '\n', {
+          backupDir: this.getProbesBackupDir(),
+          maxBackups: 5,
+        });
+      } catch {
+        // ignore heal write error
+      }
     }
+    return cleaned.slice(0, limit);
+  }
+
+  async clearTokenProbes(measuredAt?: string): Promise<TokenProbeRecord[]> {
+    return withFileLock(this.lockPath, () => {
+      const p = this.getProbesFilePath();
+      const prev = this.listTokenProbes(50);
+      const next = measuredAt ? prev.filter((r) => r.measuredAt !== measuredAt) : [];
+      safeAtomicWrite(p, JSON.stringify(next, null, 2) + '\n', {
+        backupDir: this.getProbesBackupDir(),
+        maxBackups: 5,
+      });
+      return next.slice(0, 10);
+    });
   }
 
   /**
-   * Measures ground-truth Antigravity session `input_tokens` using a minimal `agy -p` probe
-   * so users see real before/after token savings when archiving overloaded skills.
+   * Measures ground-truth Antigravity session context tokens (`input_tokens + cache_read_tokens`)
+   * using a clean 1-turn `agy -p` probe, rejecting failed or anomalous CLI outputs before saving.
    */
   async measureRealInputTokens(params: {
     label: string;
@@ -843,6 +966,7 @@ export class SkillEvaluator {
     estimatedSkillTokens: number;
   }): Promise<TokenProbeRecord> {
     let runner: AgyRunnerFn | null = this.customRunner ?? null;
+    const isRealCli = !runner;
     if (!runner) {
       const env = this.probeEnv();
       if (!env.agyAvailable || !env.agyPath) {
@@ -855,29 +979,48 @@ export class SkillEvaluator {
     try {
       fs.mkdirSync(path.join(tmpDir, '.git'), { recursive: true });
       const res = await runner({
-        prompt: 'Do not call any tools. Reply with the single word OK.',
+        prompt: 'Reply with the single word OK.',
         cwd: tmpDir,
         disableSkills: false,
+        probeOnly: true,
         effort: 'low',
         timeoutMs: 30000,
       });
+
+      // Hard anomaly gate: never persist failed, zero, or partial CLI responses!
+      if (res.exitCode !== 0 || res.error) {
+        throw new Error(`Token probe failed: ${res.error || `exit code ${res.exitCode}`}`);
+      }
+      if (!Number.isFinite(res.inputTokens) || res.inputTokens <= 0) {
+        throw new Error('Token probe returned 0 input_tokens (invalid CLI output); rejected.');
+      }
+      if (isRealCli && res.inputTokens < 2500) {
+        throw new Error(
+          `Anomalous token reading (${res.inputTokens} < 2500 baseline floor); rejected to protect history.`,
+        );
+      }
 
       const record: TokenProbeRecord = {
         measuredAt: new Date().toISOString(),
         label: params.label,
         inputTokens: res.inputTokens,
+        uncachedInputTokens: res.uncachedInputTokens ?? res.inputTokens,
+        cacheReadTokens: res.cacheReadTokens ?? 0,
+        numTurns: res.numTurns ?? 1,
         outputTokens: res.outputTokens,
         totalTokens: res.totalTokens,
         durationMs: res.durationMs,
         activeSkillCount: params.activeSkillCount,
         estimatedSkillTokens: params.estimatedSkillTokens,
-        ...(res.error ? { error: res.error } : {}),
       };
 
       await withFileLock(this.lockPath, () => {
         const prev = this.listTokenProbes(15);
         const next = [record, ...prev].slice(0, 15);
-        safeAtomicWrite(this.getProbesFilePath(), JSON.stringify(next, null, 2) + '\n');
+        safeAtomicWrite(this.getProbesFilePath(), JSON.stringify(next, null, 2) + '\n', {
+          backupDir: this.getProbesBackupDir(),
+          maxBackups: 5,
+        });
       });
 
       return record;

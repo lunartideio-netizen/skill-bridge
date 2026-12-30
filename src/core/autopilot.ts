@@ -2,14 +2,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { AutoPilotConfig, PresetConfig } from './types.js';
-import { resolveGeminiHome, safeAtomicWrite } from './fs-safe.js';
+import { resolveGeminiHome, safeAtomicWrite, safeReadJsonWithBackup } from './fs-safe.js';
 
 export class AutoPilotStore {
   private readonly filePath: string;
+  private readonly backupDir: string;
 
   constructor(homeDir = os.homedir(), env: NodeJS.ProcessEnv = process.env, vaultRoot?: string) {
     const base = vaultRoot ?? path.join(resolveGeminiHome(homeDir, env), 'skill-bridge-vault');
     this.filePath = path.join(base, 'autopilot.json');
+    this.backupDir = path.join(base, '.backups');
   }
 
   getFilePath(): string {
@@ -17,25 +19,25 @@ export class AutoPilotStore {
   }
 
   load(): AutoPilotConfig {
-    try {
-      if (!fs.existsSync(this.filePath)) {
-        return { enabled: false, rules: [] };
-      }
-      const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf8')) as Partial<AutoPilotConfig>;
-      return {
-        enabled: Boolean(parsed.enabled),
-        rules: Array.isArray(parsed.rules) ? parsed.rules : [],
-        lastTriggeredWorkspace: parsed.lastTriggeredWorkspace,
-        lastTriggeredPresetId: parsed.lastTriggeredPresetId,
-        lastTriggeredAt: parsed.lastTriggeredAt,
-      };
-    } catch {
-      return { enabled: false, rules: [] };
-    }
+    const parsed = safeReadJsonWithBackup<Partial<AutoPilotConfig>>(this.filePath, {
+      backupDir: this.backupDir,
+      fallback: () => ({ enabled: false, rules: [] }),
+      validate: (v): v is Partial<AutoPilotConfig> => Boolean(v && typeof v === 'object' && !Array.isArray(v)),
+    });
+    return {
+      enabled: Boolean(parsed.enabled),
+      rules: Array.isArray(parsed.rules) ? parsed.rules : [],
+      lastTriggeredWorkspace: parsed.lastTriggeredWorkspace,
+      lastTriggeredPresetId: parsed.lastTriggeredPresetId,
+      lastTriggeredAt: parsed.lastTriggeredAt,
+    };
   }
 
   save(config: AutoPilotConfig): AutoPilotConfig {
-    safeAtomicWrite(this.filePath, JSON.stringify(config, null, 2) + '\n');
+    safeAtomicWrite(this.filePath, JSON.stringify(config, null, 2) + '\n', {
+      backupDir: this.backupDir,
+      maxBackups: 5,
+    });
     return config;
   }
 

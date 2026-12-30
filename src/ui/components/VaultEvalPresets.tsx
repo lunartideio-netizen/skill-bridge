@@ -214,6 +214,7 @@ interface VaultProps {
     afterEstimatedTokens: number;
   } | null;
   onMeasureReal: () => Promise<void>;
+  onClearProbes: (measuredAt?: string) => Promise<void>;
   onArchiveDir: (targetDir?: string) => Promise<void>;
   onRollback: (batchId: string) => Promise<void>;
 }
@@ -225,13 +226,14 @@ export const VaultTab: React.FC<VaultProps> = ({
   measuringTokens,
   lastImpact,
   onMeasureReal,
+  onClearProbes,
   onArchiveDir,
   onRollback,
 }) => {
   const probes = data.tokenProbes ?? [];
   const latest = probes[0];
-  const prev = probes[1];
-  const delta = latest && prev ? latest.inputTokens - prev.inputTokens : null;
+  const baseline = probes.length >= 2 ? probes[probes.length - 1] : undefined;
+  const deltaBaseline = latest && baseline ? latest.inputTokens - baseline.inputTokens : null;
 
   return (
     <div className="sb-stack">
@@ -239,30 +241,51 @@ export const VaultTab: React.FC<VaultProps> = ({
         <div className="sb-card-head">
           <div className="sb-card-title">
             <span>{t.realTokenTitle}</span>
-            {latest && <span className="sb-badge ok">{latest.inputTokens.toLocaleString()} in</span>}
-            {delta !== null && (
-              <span className={`sb-badge ${delta <= 0 ? 'ok' : 'warn'}`}>
-                {delta > 0 ? `+${delta.toLocaleString()}` : delta.toLocaleString()}
+            {latest && <span className="sb-badge ok">{latest.inputTokens.toLocaleString()} ctx</span>}
+            {deltaBaseline !== null && (
+              <span className={`sb-badge ${deltaBaseline <= 0 ? 'ok' : 'warn'}`}>
+                {deltaBaseline > 0 ? `+${deltaBaseline.toLocaleString()}` : deltaBaseline.toLocaleString()}
               </span>
             )}
           </div>
-          <button className="sb-btn sm primary" disabled={busy || measuringTokens} onClick={() => void onMeasureReal()}>
-            {measuringTokens ? t.measuringTokens : t.measureRealBtn}
-          </button>
+          <div className="sb-item-ctrl">
+            {probes.length > 0 && (
+              <button
+                className="sb-btn sm ghost"
+                disabled={busy || measuringTokens}
+                onClick={() => void onClearProbes(undefined)}
+              >
+                {t.delete}
+              </button>
+            )}
+            <button className="sb-btn sm primary" disabled={busy || measuringTokens} onClick={() => void onMeasureReal()}>
+              {measuringTokens ? t.measuringTokens : t.measureRealBtn}
+            </button>
+          </div>
         </div>
 
         {probes.length > 0 && (
           <div className="sb-list">
-            {probes.slice(0, 4).map((p, i) => (
-              <div key={i} className="sb-item-row">
+            {probes.slice(0, 6).map((p) => (
+              <div key={p.measuredAt} className="sb-item-row">
                 <div className="sb-item-line">
                   <span className="sb-mono">{p.label}</span>
+                  {(p.cacheReadTokens ?? 0) > 0 && (
+                    <span className="sb-badge">cache {p.cacheReadTokens!.toLocaleString()}</span>
+                  )}
                 </div>
                 <div className="sb-item-ctrl">
                   <span className="sb-num" style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
                     {p.inputTokens.toLocaleString()}
                   </span>
                   <span className="sb-num">{(p.durationMs / 1000).toFixed(1)}s</span>
+                  <button
+                    className="sb-btn sm ghost"
+                    disabled={busy || measuringTokens}
+                    onClick={() => void onClearProbes(p.measuredAt)}
+                  >
+                    ✕
+                  </button>
                 </div>
               </div>
             ))}

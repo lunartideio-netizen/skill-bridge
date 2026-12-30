@@ -617,6 +617,18 @@ textarea:focus-visible {
   font-size: 10.5px;
 }
 
+.sb-chip-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--r-pill);
+  background: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.sb-chip-dot.on {
+  background: var(--ok);
+}
+
 /* ============================================================
    Badges & Pills (Restrained, crisp, generous spacing)
    ============================================================ */

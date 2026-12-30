@@ -62,7 +62,7 @@ async function main() {
   });
 
   const server = new Server(
-    { name: 'skill-bridge', version: '2.1.0' },
+    { name: 'skill-bridge', version: '2.2.0' },
     {
       capabilities: {
         tools: {},

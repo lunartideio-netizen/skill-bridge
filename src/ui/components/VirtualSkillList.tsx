@@ -11,6 +11,7 @@ interface Props {
   onSelectIndex: (idx: number) => void;
   onOpenDetail: (id: string) => void;
   onToggle: (skill: CompactSkill, forceHighRisk?: boolean) => void;
+  onTogglePlugin: (pluginName: string, enable: boolean) => void;
   onBorrow: (skill: CompactSkill) => void;
 }
 
@@ -34,6 +35,7 @@ export const VirtualSkillList: React.FC<Props> = ({
   onSelectIndex,
   onOpenDetail,
   onToggle,
+  onTogglePlugin,
   onBorrow,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -84,9 +86,10 @@ export const VirtualSkillList: React.FC<Props> = ({
         {visible.map((s, offset) => {
           const idx = startIdx + offset;
           const active = scope === 'global' ? s.enabledGlobal : s.enabledWorkspace;
-          const isNative =
-            (scope === 'global' && s.mountMode === 'native-global') ||
-            (scope === 'workspace' && s.mountMode === 'native-workspace');
+          const isNativeWs = scope === 'workspace' && s.mountMode === 'native-workspace';
+          const isNativeGlobal = scope === 'global' && s.mountMode === 'native-global';
+          const isPluginSkill = scope === 'global' && Boolean(s.pluginName);
+          const isSelfPlugin = isPluginSkill && s.pluginName!.toLowerCase() === 'skill-bridge';
           const isCrit = s.risk === 'critical';
           const isSelected = idx === selectedIndex;
           const perms = (s.permissions ?? [])
@@ -115,9 +118,10 @@ export const VirtualSkillList: React.FC<Props> = ({
 
                 <div className="sb-meta-line">
                   <span className="sb-meta-tool">
-                    {s.tools[0] ?? 'local'}
-                    {s.tools.length > 1 ? ` +${s.tools.length - 1}` : ''}
+                    {s.pluginName ? `${t.pluginFixed}: ${s.pluginName}` : (s.tools[0] ?? 'local')}
+                    {!s.pluginName && s.tools.length > 1 ? ` +${s.tools.length - 1}` : ''}
                   </span>
+                  {isNativeGlobal && <span>{t.nativeFixed}</span>}
                   <span>{s.tokens}t</span>
                   {s.installedAt && <span>{s.installedAt}</span>}
                   {perms.length > 0 && <span className="sb-meta-perm">{perms.join(' · ')}</span>}
@@ -132,8 +136,20 @@ export const VirtualSkillList: React.FC<Props> = ({
                 >
                   {t.borrowNow}
                 </button>
-                {isNative ? (
+                {isNativeWs ? (
                   <span className="sb-badge ok">{t.nativeFixed}</span>
+                ) : isSelfPlugin ? (
+                  <span className="sb-badge tool">{t.selfLocked}</span>
+                ) : isPluginSkill ? (
+                  <button
+                    className={`sb-switch ${active ? 'on' : ''}`}
+                    role="switch"
+                    aria-checked={active}
+                    aria-label={`${s.pluginName}`}
+                    title={`${s.pluginName}`}
+                    disabled={busy}
+                    onClick={() => onTogglePlugin(s.pluginName!, !active)}
+                  />
                 ) : isCrit && !active ? (
                   <button
                     className="sb-btn sm danger"

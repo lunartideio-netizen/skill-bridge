@@ -13,6 +13,7 @@ import {
   isSamePath,
   resolveGeminiHome,
   safeAtomicWrite,
+  safeReadJsonWithBackup,
   sha256,
   withFileLock,
 } from './fs-safe.js';
@@ -93,19 +94,76 @@ export class SkillMounter {
   }
 
   loadState(): BridgeState {
-    if (!fs.existsSync(this.statePath)) return emptyState();
-    try {
-      const parsed = JSON.parse(fs.readFileSync(this.statePath, 'utf8')) as Partial<BridgeState>;
-      return {
-        version: 1,
-        customRoots: Array.isArray(parsed.customRoots) ? parsed.customRoots : [],
-        presets: Array.isArray(parsed.presets) ? parsed.presets : [],
-        mountedGlobal: parsed.mountedGlobal ?? {},
-        mountedWorkspaces: parsed.mountedWorkspaces ?? {},
-      };
-    } catch {
-      return emptyState();
+    const parsed = safeReadJsonWithBackup<Partial<BridgeState>>(this.statePath, {
+      backupDir: this.backupDir,
+      fallback: () => emptyState(),
+      validate: (v): v is Partial<BridgeState> => Boolean(v && typeof v === 'object' && !Array.isArray(v)),
+    });
+    return {
+      version: 1,
+      customRoots: Array.isArray(parsed.customRoots) ? parsed.customRoots : [],
+      presets: Array.isArray(parsed.presets) ? parsed.presets : [],
+      mountedGlobal:
+        parsed.mountedGlobal && typeof parsed.mountedGlobal === 'object' ? parsed.mountedGlobal : {},
+      mountedWorkspaces:
+        parsed.mountedWorkspaces && typeof parsed.mountedWorkspaces === 'object'
+          ? parsed.mountedWorkspaces
+          : {},
+      descriptionOverrides:
+        parsed.descriptionOverrides && typeof parsed.descriptionOverrides === 'object'
+          ? parsed.descriptionOverrides
+          : {},
+    };
+  }
+
+  /**
+   * Self-heals stale/deleted mount entries whose disk directory vanished externally,
+   * preventing dangling paths in `active-*-skills.json` and `skills.json`.
+   */
+  reconcileGhostMounts(workspacePath?: string | null): boolean {
+    const state = this.loadState();
+    let dirty = false;
+
+    for (const [id, entry] of Object.entries(state.mountedGlobal)) {
+      if (!entry?.mountPath || !fs.existsSync(entry.mountPath)) {
+        delete state.mountedGlobal[id];
+        dirty = true;
+      }
     }
+
+    if (workspacePath) {
+      const wsKey = path.resolve(workspacePath);
+      const wsMap = state.mountedWorkspaces[wsKey];
+      if (wsMap) {
+        let wsDirty = false;
+        for (const [id, entry] of Object.entries(wsMap)) {
+          if (!entry?.mountPath || !fs.existsSync(entry.mountPath)) {
+            delete wsMap[id];
+            wsDirty = true;
+            dirty = true;
+          }
+        }
+        if (wsDirty) {
+          const wsChild = this.getManagedChildPath('workspace', workspacePath);
+          const wsTarget = this.getWorkspaceSkillsJsonPath(workspacePath);
+          this.writeManagedChildJson(wsChild, wsMap);
+          if (Object.keys(wsMap).length === 0) {
+            this.detachInheritsLink(wsTarget, wsChild);
+          }
+        }
+      }
+    }
+
+    if (dirty) {
+      const glChild = this.getManagedChildPath('global');
+      const glTarget = this.getGlobalSkillsJsonPath();
+      this.writeManagedChildJson(glChild, state.mountedGlobal);
+      if (Object.keys(state.mountedGlobal).length === 0) {
+        this.detachInheritsLink(glTarget, glChild);
+      }
+      this.saveState(state);
+    }
+    return dirty;
   }
 
   private saveState(state: BridgeState): void {
@@ -282,7 +340,7 @@ export class SkillMounter {
     for (const id of params.enableIds) {
       const skill = byId.get(id);
       if (!skill) continue;
-      if (params.scope === 'global' && skill.mountMode === 'native-global') continue;
+      if (params.scope === 'global' && (skill.mountMode === 'native-global' || skill.mountMode === 'plugin')) continue;
       if (params.scope === 'workspace' && skill.mountMode === 'native-workspace') continue;
 
       let forceAlias: string | undefined;

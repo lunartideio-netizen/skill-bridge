@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -24,6 +25,7 @@ import {
 } from './fs-safe.js';
 import { parseSkillFile } from './parser.js';
 import { expandSearchTerms } from './synonyms.js';
+import { probeEvalEnvironment } from './evaluator.js';
 import {
   getKnownSourceRoots,
   SKIP_DIR_NAMES,
@@ -76,6 +78,76 @@ function findSkillMdInDir(dirPath: string): string | null {
     }
   }
   return null;
+}
+
+let cachedDisabledPlugins: { at: number; set: Set<string> } | null = null;
+
+export function invalidateDisabledPluginsCache(): void {
+  cachedDisabledPlugins = null;
+}
+
+function getDisabledAntigravityPlugins(
+  homeDir: string,
+  pluginsRootDir: string,
+  env?: NodeJS.ProcessEnv,
+): Set<string> {
+  const disabled = new Set<string>();
+  // Baseline fallback: check plugin.json `"disabled": true` declarations
+  if (fs.existsSync(pluginsRootDir)) {
+    try {
+      for (const entry of fs.readdirSync(pluginsRootDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const manifestPath = path.join(pluginsRootDir, entry.name, 'plugin.json');
+        if (!fs.existsSync(manifestPath)) continue;
+        try {
+          const mf = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as { disabled?: boolean };
+          if (mf?.disabled === true) disabled.add(entry.name.toLowerCase());
+        } catch {
+          // ignore malformed manifest
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // Skip shelling out to `agy` during isolated/custom-home tests
+  const customGemini = env?.['GEMINI_HOME']?.trim();
+  if (!isSamePath(homeDir, os.homedir()) || customGemini) {
+    return disabled;
+  }
+  const now = Date.now();
+  if (cachedDisabledPlugins && now - cachedDisabledPlugins.at < 15_000) {
+    return cachedDisabledPlugins.set;
+  }
+
+  const agyEnv = probeEvalEnvironment();
+  const agyBin = agyEnv.agyPath ?? 'agy';
+  const isWinCmd = process.platform === 'win32' && /\.(cmd|bat)$/i.test(agyBin);
+  try {
+    const out = execFileSync(
+      isWinCmd ? 'cmd.exe' : agyBin,
+      isWinCmd ? ['/d', '/s', '/c', `${agyBin} plugin list`] : ['plugin', 'list'],
+      {
+        encoding: 'utf8',
+        timeout: 2500,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      },
+    );
+    const cliDisabled = new Set<string>();
+    for (const line of out.split(/\r?\n/)) {
+      const m = /^-\s+([^\s(]+)\s+\(disabled\b/i.exec(line.trim());
+      if (m && m[1]) cliDisabled.add(m[1].toLowerCase());
+    }
+    cachedDisabledPlugins = { at: now, set: cliDisabled };
+    return cliDisabled;
+  } catch {
+    // Stale-while-error fallback: keep last known-good snapshot instead of flipping disabled plugins ON
+    if (cachedDisabledPlugins) {
+      return cachedDisabledPlugins.set;
+    }
+    return disabled;
+  }
 }
 
 export function discoverSkills(options: DiscoverOptions = {}): ScanResult {
@@ -437,6 +509,8 @@ export function discoverSkills(options: DiscoverOptions = {}): ScanResult {
 
   const geminiHome = resolveGeminiHome(homeDir, options.env);
   const nativeGlobalDir = path.join(geminiHome, 'config', 'skills');
+  const pluginsRootDir = path.join(geminiHome, 'config', 'plugins');
+  const disabledPlugins = getDisabledAntigravityPlugins(homeDir, pluginsRootDir, options.env);
   const activeGlobalIds = options.activeGlobalIds ?? new Set<string>();
   const activeWorkspaceIds = options.activeWorkspaceIds ?? new Set<string>();
   const mountedGlobalEntries = options.mountedGlobalEntries ?? {};
@@ -455,6 +529,23 @@ export function discoverSkills(options: DiscoverOptions = {}): ScanResult {
           r.scope === 'global' &&
           isSamePath(path.dirname(r.entryPath), nativeGlobalDir),
       );
+    let detectedPluginName: string | undefined;
+    for (const r of s.sourceRefs) {
+      if (r.tool !== 'antigravity' || r.scope !== 'plugin-inner') continue;
+      if (!isPathInside(r.entryPath, pluginsRootDir)) continue;
+      const rel = path.relative(pluginsRootDir, r.entryPath);
+      const pluginDirName = rel.split(path.sep)[0] ?? '';
+      if (pluginDirName) {
+        detectedPluginName = pluginDirName;
+        break;
+      }
+    }
+    if (detectedPluginName) {
+      s.pluginName = detectedPluginName;
+    }
+    const isPluginActive = Boolean(
+      detectedPluginName && !disabledPlugins.has(detectedPluginName.toLowerCase()),
+    );
 
     const wsMountedEntry = mountedWorkspaceEntries[s.canonicalId];
     const glMountedEntry = mountedGlobalEntries[s.canonicalId];
@@ -465,15 +556,16 @@ export function discoverSkills(options: DiscoverOptions = {}): ScanResult {
       s.enabledWorkspace = true;
     }
 
-    if (isNativeGlobal) {
+    if (isNativeGlobal || isPluginActive) {
       s.enabledGlobal = true;
     } else if (activeGlobalIds.has(s.canonicalId)) {
       s.enabledGlobal = true;
     }
 
-    // Set mountMode accurately without misclassifying adapted skills
+    // Set mountMode accurately without misclassifying adapted or plugin skills
     if (isNativeWs) s.mountMode = 'native-workspace';
     else if (isNativeGlobal) s.mountMode = 'native-global';
+    else if (isPluginActive) s.mountMode = 'plugin';
     else if (wsMountedEntry) s.mountMode = wsMountedEntry.mode;
     else if (glMountedEntry) s.mountMode = glMountedEntry.mode;
     else if (activeWorkspaceIds.has(s.canonicalId) || activeGlobalIds.has(s.canonicalId)) {
@@ -485,6 +577,7 @@ export function discoverSkills(options: DiscoverOptions = {}): ScanResult {
     if (isNativeWs) level = 1;
     else if (activeWorkspaceIds.has(s.canonicalId)) level = 2;
     else if (isNativeGlobal) level = 3;
+    else if (isPluginActive) level = 4;
     else if (activeGlobalIds.has(s.canonicalId)) level = 5;
 
     if (level < 99) {

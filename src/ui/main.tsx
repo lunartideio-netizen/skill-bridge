@@ -9,7 +9,48 @@ import { SkillBridgeApp } from './App.js';
 import type { HubData } from './types.js';
 import './styles.css';
 
-const mcpApp = new App({ name: 'Skill Bridge', version: '2.1.0' }, {});
+const mcpApp = new App({ name: 'Skill Bridge', version: '2.2.0' }, {});
+
+class UiErrorBoundary extends React.Component<
+  { children: React.ReactNode; onReset: () => void },
+  { error: string | null }
+> {
+  constructor(props: { children: React.ReactNode; onReset: () => void }) {
+    super(props);
+    this.state = { error: null };
+  }
+
+  static getDerivedStateFromError(err: unknown) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+
+  override render() {
+    if (this.state.error) {
+      return (
+        <div className="sb-shell" style={{ alignItems: 'center', justifyContent: 'center', padding: 20 }}>
+          <div className="sb-card" style={{ maxWidth: 360 }}>
+            <div className="sb-card-title">
+              <span className="sb-badge danger">UI Error</span>
+            </div>
+            <div className="sb-mono">{this.state.error}</div>
+            <div>
+              <button
+                className="sb-btn sm primary"
+                onClick={() => {
+                  this.setState({ error: null });
+                  this.props.onReset();
+                }}
+              >
+                Reload
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 function Bootstrap() {
   const [hub, setHub] = useState<HubData | null>(null);
@@ -72,13 +113,26 @@ function Bootstrap() {
     };
   }, []);
 
+  const reloadHub = () => {
+    void mcpApp
+      .callServerTool({ name: 'open_skill_hub', arguments: { forceRefresh: true } })
+      .then((res) => {
+        if (res.structuredContent && 'skills' in res.structuredContent) {
+          setHub(res.structuredContent as unknown as HubData);
+        }
+      })
+      .catch(() => {});
+  };
+
   return (
-    <SkillBridgeApp
-      app={mcpApp}
-      initialData={hub}
-      hostLocale={hostLocale}
-      hostTheme={hostTheme}
-    />
+    <UiErrorBoundary onReset={reloadHub}>
+      <SkillBridgeApp
+        app={mcpApp}
+        initialData={hub}
+        hostLocale={hostLocale}
+        hostTheme={hostTheme}
+      />
+    </UiErrorBoundary>
   );
 }
 

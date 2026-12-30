@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,6 +13,7 @@ import type {
 } from '../core/types.js';
 import {
   discoverSkills,
+  invalidateDisabledPluginsCache,
   recommendForWorkspace,
   searchSkills,
 } from '../core/discovery.js';
@@ -28,7 +30,7 @@ import {
   rollbackVaultBatch,
 } from '../core/vault.js';
 import { SkillEvaluator } from '../core/evaluator.js';
-import { safeReadText } from '../core/fs-safe.js';
+import { isSamePath, safeReadText } from '../core/fs-safe.js';
 import type { AutoPilotConfig, EvalMode, SkillPackSchema, SyncTargetTool } from '../core/types.js';
 import { TelemetryStore } from '../core/telemetry.js';
 import { AutoPilotStore } from '../core/autopilot.js';
@@ -91,6 +93,7 @@ export interface CompactSkillSummary {
   lastUsedAt: string;
   divergentCount: number;
   contentHash: string;
+  pluginName?: string;
 }
 
 export class SkillBridgeService {
@@ -155,6 +158,8 @@ export class SkillBridgeService {
       };
     }
 
+    // Auto-heal ghost mounts whose disk directories vanished externally
+    this.mounter.reconcileGhostMounts(ws);
     const state = this.mounter.loadState();
     const extraRoots = [...state.customRoots];
     if (this.vaultRoot) {
@@ -251,6 +256,7 @@ export class SkillBridgeService {
         lastUsedAt: u?.lastUsedAt ? u.lastUsedAt.slice(0, 10) : '',
         divergentCount: s.divergentCopies?.length ?? 0,
         contentHash: s.contentHash?.slice(0, 12) ?? '',
+        pluginName: s.pluginName,
       };
     });
   }
@@ -267,11 +273,28 @@ export class SkillBridgeService {
 
     const compactSkills = this.toCompactList(scan.skills, audit.issues);
     const toolCounts: Record<string, number> = {};
+    const pluginAgg = new Map<string, { name: string; enabled: boolean; skillCount: number; estimatedTokens: number; isSelf: boolean }>();
     for (const s of compactSkills) {
       for (const t of s.tools) {
         toolCounts[t] = (toolCounts[t] ?? 0) + 1;
       }
+      if (s.pluginName) {
+        const prev = pluginAgg.get(s.pluginName) ?? {
+          name: s.pluginName,
+          enabled: s.enabledGlobal,
+          skillCount: 0,
+          estimatedTokens: 0,
+          isSelf: s.pluginName.toLowerCase() === 'skill-bridge',
+        };
+        prev.skillCount += 1;
+        prev.estimatedTokens += s.tokens;
+        if (s.enabledGlobal) prev.enabled = true;
+        pluginAgg.set(s.pluginName, prev);
+      }
     }
+    const plugins = Array.from(pluginAgg.values()).sort(
+      (a, b) => Number(b.enabled) - Number(a.enabled) || b.skillCount - a.skillCount || a.name.localeCompare(b.name),
+    );
 
     return {
       workspacePath: scan.workspacePath,
@@ -332,6 +355,7 @@ export class SkillBridgeService {
       autopilotMatch: this.autopilot.matchPreset(rec.workspaceSignals, state.presets),
       hubSyncState: this.hubSync.loadState(),
       watcher: this.watcher.getStatus(),
+      plugins,
       skills: compactSkills,
     };
   }
@@ -572,6 +596,17 @@ export function getToolDefinitions(): ToolDefinition[] {
       _meta: APP_ONLY,
     },
     {
+      name: 'app_clear_token_probes',
+      description: 'Delete one or all recorded real token probe entries.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          measuredAt: { type: 'string' },
+        },
+      },
+      _meta: APP_ONLY,
+    },
+    {
       name: 'app_vault_rollback',
       description: 'Losslessly restore a previously archived Vault batch.',
       inputSchema: {
@@ -790,6 +825,33 @@ export function getToolDefinitions(): ToolDefinition[] {
       name: 'app_watcher_status',
       description: 'Check file watcher revision for lightweight UI auto-refresh.',
       inputSchema: { type: 'object', properties: {} },
+      _meta: APP_ONLY,
+    },
+    {
+      name: 'app_toggle_native_skill',
+      description: 'Archive a single native-global skill safely into independent Vault (turning it OFF).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          skillId: { type: 'string' },
+          workspacePath: { type: 'string' },
+        },
+        required: ['skillId'],
+      },
+      _meta: APP_ONLY,
+    },
+    {
+      name: 'app_toggle_plugin',
+      description: 'Enable or disable an installed Antigravity plugin via official agy CLI.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          pluginName: { type: 'string' },
+          enable: { type: 'boolean' },
+          workspacePath: { type: 'string' },
+        },
+        required: ['pluginName', 'enable'],
+      },
       _meta: APP_ONLY,
     },
   ];
@@ -1231,6 +1293,15 @@ export async function handleToolCall(
         };
       }
 
+      case 'app_clear_token_probes': {
+        const measuredAt = typeof args['measuredAt'] === 'string' ? args['measuredAt'] : undefined;
+        const tokenProbes = await service.evaluator.clearTokenProbes(measuredAt);
+        return {
+          content: [{ type: 'text', text: measuredAt ? 'Deleted token probe.' : 'Cleared token probe history.' }],
+          structuredContent: { tokenProbes },
+        };
+      }
+
       case 'app_vault_rollback': {
         const batchId = String(args['batchId'] ?? '');
         const res = await rollbackVaultBatch(batchId, {
@@ -1384,11 +1455,71 @@ export async function handleToolCall(
           scope,
           workspacePath: ws,
         });
+
+        // Also archive cold native-global skills into Vault (honoring external symlink protection!)
+        let nativeArchived = 0;
+        const protectedNames: string[] = [];
+        if (scope === 'global') {
+          const nativeDirs = planVaultMigration({
+            homeDir: service.homeDir,
+            env: service.env,
+            vaultRoot: service.vaultRoot,
+          }).directories.map((d) => d.sourceDir);
+          const byNativeDir = new Map<string, string[]>();
+          for (const id of skillIds) {
+            const sk = scan.skills.find((s) => s.canonicalId === id);
+            if (!sk || sk.mountMode !== 'native-global') continue;
+            for (const ref of sk.sourceRefs) {
+              const parent = path.dirname(ref.entryPath);
+              if (nativeDirs.some((nd) => isSamePath(nd, parent))) {
+                const list = byNativeDir.get(parent) ?? [];
+                list.push(path.basename(ref.entryPath));
+                byNativeDir.set(parent, list);
+                break;
+              }
+            }
+          }
+          for (const [targetDir, onlyNames] of byNativeDir.entries()) {
+            try {
+              const vRes = await applyVaultMigration({
+                homeDir: service.homeDir,
+                env: service.env,
+                vaultRoot: service.vaultRoot,
+                targetDir,
+                onlyNames,
+              });
+              nativeArchived += vRes.archivedCount;
+              for (const p of vRes.protectedSkipped) protectedNames.push(p.name);
+            } catch {
+              // If all candidates in targetDir were protected by external symlinks, collect them
+              const plan = planVaultMigration({
+                homeDir: service.homeDir,
+                env: service.env,
+                vaultRoot: service.vaultRoot,
+                targetDir,
+              });
+              for (const item of plan.items) {
+                if (onlyNames.includes(item.name) && item.protectedBy?.length) {
+                  protectedNames.push(item.name);
+                }
+              }
+            }
+          }
+        }
+
         service.invalidateCache();
         const hub = service.buildHubPayload(ws, true);
+        const totalDemoted = res.removed.length + nativeArchived;
         return {
-          content: [{ type: 'text', text: `Demoted ${res.removed.length} cold skills.` }],
-          structuredContent: { result: res, hub },
+          content: [
+            {
+              type: 'text',
+              text:
+                `Demoted ${totalDemoted} cold skills` +
+                (protectedNames.length ? ` (protected ${protectedNames.join(', ')})` : ''),
+            },
+          ],
+          structuredContent: { result: res, nativeArchived, protectedNames, totalDemoted, hub },
         };
       }
 
@@ -1551,6 +1682,83 @@ export async function handleToolCall(
         return {
           content: [{ type: 'text', text: 'Watcher status' }],
           structuredContent: { watcher: service.watcher.getStatus() },
+        };
+      }
+
+      case 'app_toggle_native_skill': {
+        const skillId = String(args['skillId'] ?? '');
+        const { scan } = service.getScan(ws, false);
+        const skill = scan.skills.find((s) => s.canonicalId === skillId);
+        if (!skill) {
+          return { isError: true, content: [{ type: 'text', text: `Skill not found: ${skillId}` }] };
+        }
+        const nativeDirs = planVaultMigration({
+          homeDir: service.homeDir,
+          env: service.env,
+          vaultRoot: service.vaultRoot,
+        }).directories.map((d) => d.sourceDir);
+        let matchedDir: string | null = null;
+        let matchedName: string | null = null;
+        for (const ref of skill.sourceRefs) {
+          const parent = path.dirname(ref.entryPath);
+          if (nativeDirs.some((nd) => isSamePath(nd, parent))) {
+            matchedDir = parent;
+            matchedName = path.basename(ref.entryPath);
+            break;
+          }
+        }
+        if (!matchedDir || !matchedName) {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: `"${skill.name}" is not in a native global directory.` }],
+          };
+        }
+        const res = await applyVaultMigration({
+          homeDir: service.homeDir,
+          env: service.env,
+          vaultRoot: service.vaultRoot,
+          targetDir: matchedDir,
+          onlyNames: [matchedName],
+        });
+        if (res.archivedCount === 0 && res.protectedSkipped.length > 0) {
+          const refs = res.protectedSkipped[0]!.protectedBy.join(', ');
+          return {
+            isError: true,
+            content: [{ type: 'text', text: `Protected: external symlink referenced by ${refs}` }],
+          };
+        }
+        service.invalidateCache();
+        const hub = service.buildHubPayload(ws, true);
+        return {
+          content: [{ type: 'text', text: `Archived ${matchedName} -> Vault (${res.manifest.batchId})` }],
+          structuredContent: { archived: true, batchId: res.manifest.batchId, name: matchedName, hub },
+        };
+      }
+
+      case 'app_toggle_plugin': {
+        const pluginName = String(args['pluginName'] ?? '').trim();
+        const enable = Boolean(args['enable']);
+        if (!/^[a-zA-Z0-9._-]+$/.test(pluginName)) {
+          return { isError: true, content: [{ type: 'text', text: 'Invalid pluginName' }] };
+        }
+        if (!enable && pluginName.toLowerCase() === 'skill-bridge') {
+          return { isError: true, content: [{ type: 'text', text: 'Cannot disable skill-bridge from itself' }] };
+        }
+        const envInfo = service.evaluator.probeEnv();
+        const agyBin = envInfo.agyPath ?? 'agy';
+        const subcmd = enable ? 'enable' : 'disable';
+        const isWinCmd = process.platform === 'win32' && /\.(cmd|bat)$/i.test(agyBin);
+        execFileSync(
+          isWinCmd ? 'cmd.exe' : agyBin,
+          isWinCmd ? ['/d', '/s', '/c', `${agyBin} plugin ${subcmd} ${pluginName}`] : ['plugin', subcmd, pluginName],
+          { encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'pipe'] },
+        );
+        invalidateDisabledPluginsCache();
+        service.invalidateCache();
+        const hub = service.buildHubPayload(ws, true);
+        return {
+          content: [{ type: 'text', text: `${enable ? 'Enabled' : 'Disabled'} plugin "${pluginName}"` }],
+          structuredContent: { pluginName, enabled: enable, hub },
         };
       }
 

@@ -16,6 +16,7 @@ import {
   isPathInside,
   resolveGeminiHome,
   safeAtomicWrite,
+  safeReadJsonWithBackup,
 } from './fs-safe.js';
 import { estimateTokens, parseSkillFile } from './parser.js';
 import { buildAdaptedSkillMarkdown, sanitizeSkillName } from './adapter.js';
@@ -126,6 +127,7 @@ export class SkillHubSync {
   private readonly env: NodeJS.ProcessEnv;
   private readonly hubRoot: string;
   private readonly statePath: string;
+  private readonly backupDir: string;
 
   constructor(homeDir = os.homedir(), env: NodeJS.ProcessEnv = process.env, vaultRoot?: string) {
     this.homeDir = homeDir;
@@ -133,6 +135,7 @@ export class SkillHubSync {
     const base = vaultRoot ?? path.join(resolveGeminiHome(homeDir, env), 'skill-bridge-vault');
     this.hubRoot = path.join(base, 'hub');
     this.statePath = path.join(base, 'hub-state.json');
+    this.backupDir = path.join(base, '.backups');
   }
 
   getHubRoot(): string {
@@ -140,43 +143,93 @@ export class SkillHubSync {
   }
 
   loadState(): HubState {
-    try {
-      if (!fs.existsSync(this.statePath)) {
-        return { version: 1, installedFromUrl: [], syncRecords: [] };
+    const parsed = safeReadJsonWithBackup<Partial<HubState>>(this.statePath, {
+      backupDir: this.backupDir,
+      fallback: () => ({ version: 1, installedFromUrl: [], syncRecords: [] }),
+      validate: (v): v is Partial<HubState> => Boolean(v && typeof v === 'object' && !Array.isArray(v)),
+    });
+    const rawInstalled = Array.isArray(parsed.installedFromUrl) ? parsed.installedFromUrl : [];
+    const rawRecords = Array.isArray(parsed.syncRecords) ? parsed.syncRecords : [];
+
+    // Auto-heal dangling records whose disk folders were manually removed by the user
+    const aliveInstalled = rawInstalled.filter((x) => {
+      try {
+        return Boolean(x?.localDir && fs.existsSync(x.localDir));
+      } catch {
+        return false;
       }
-      const parsed = JSON.parse(fs.readFileSync(this.statePath, 'utf8')) as Partial<HubState>;
-      return {
-        version: 1,
-        installedFromUrl: Array.isArray(parsed.installedFromUrl) ? parsed.installedFromUrl : [],
-        syncRecords: Array.isArray(parsed.syncRecords) ? parsed.syncRecords : [],
-      };
-    } catch {
-      return { version: 1, installedFromUrl: [], syncRecords: [] };
+    });
+    const aliveRecords = rawRecords.filter((r) => {
+      try {
+        fs.lstatSync(r.targetPath);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+
+    const state: HubState = {
+      version: 1,
+      installedFromUrl: aliveInstalled,
+      syncRecords: aliveRecords,
+    };
+    if (
+      (aliveInstalled.length !== rawInstalled.length || aliveRecords.length !== rawRecords.length) &&
+      fs.existsSync(this.statePath)
+    ) {
+      this.saveState(state);
     }
+    return state;
   }
 
   saveState(state: HubState): void {
-    safeAtomicWrite(this.statePath, JSON.stringify(state, null, 2) + '\n');
+    safeAtomicWrite(this.statePath, JSON.stringify(state, null, 2) + '\n', {
+      backupDir: this.backupDir,
+      maxBackups: 5,
+    });
   }
 
   async previewRemoteSkill(urlInput: string): Promise<HubInstallPreview> {
-    const { rawUrl, suggestedName } = resolveRawSkillUrl(urlInput);
+    let { rawUrl, suggestedName } = resolveRawSkillUrl(urlInput);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 15_000);
     let text = '';
     try {
-      const res = await fetch(rawUrl, {
-        signal: controller.signal,
-        headers: { 'User-Agent': 'skill-bridge/2.0' },
-      });
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status} fetching ${rawUrl}`);
+      let currentUrl = rawUrl;
+      let res: Response | null = null;
+      // Follow at most 3 redirects manually, re-validating each hop against SSRF rules!
+      for (let hop = 0; hop <= 3; hop++) {
+        res = await fetch(currentUrl, {
+          signal: controller.signal,
+          redirect: 'manual',
+          headers: { 'User-Agent': 'skill-bridge/2.2' },
+        });
+        if (res.status >= 300 && res.status < 400) {
+          const loc = res.headers.get('location');
+          if (!loc || hop === 3) {
+            throw new Error(`Too many or invalid redirects fetching ${rawUrl}`);
+          }
+          const resolvedHop = new URL(loc, currentUrl).toString();
+          currentUrl = resolveRawSkillUrl(resolvedHop).rawUrl;
+          continue;
+        }
+        break;
       }
+      if (!res || !res.ok) {
+        throw new Error(`HTTP ${res?.status ?? 0} fetching ${currentUrl}`);
+      }
+      rawUrl = currentUrl;
       const buf = Buffer.from(await res.arrayBuffer());
       if (buf.byteLength > MAX_REMOTE_BYTES) {
         throw new Error(`File exceeds 256 KiB limit (${Math.round(buf.byteLength / 1024)} KiB)`);
       }
       text = buf.toString('utf8');
+      if (!text.trim()) {
+        throw new Error('Remote file is empty');
+      }
+      if (/^\s*(?:<!doctype\s+html|<html\b)/i.test(text)) {
+        throw new Error('Remote URL returned an HTML webpage instead of a Markdown skill file');
+      }
     } finally {
       clearTimeout(timer);
     }

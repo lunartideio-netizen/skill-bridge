@@ -35,6 +35,7 @@ export interface CompactSkill {
   lastUsedAt: string;
   divergentCount: number;
   contentHash: string;
+  pluginName?: string;
 }
 
 export interface HubData {
@@ -143,6 +144,9 @@ export interface HubData {
     measuredAt: string;
     label: string;
     inputTokens: number;
+    uncachedInputTokens?: number;
+    cacheReadTokens?: number;
+    numTurns?: number;
     outputTokens: number;
     totalTokens: number;
     durationMs: number;
@@ -155,6 +159,13 @@ export interface HubData {
   autopilotMatch?: { preset: { id: string; name: string }; matchedSignals: string[] } | null;
   hubSyncState?: HubState;
   watcher?: { watchingCount: number; revision: number; lastChangedAt: string | null };
+  plugins?: Array<{
+    name: string;
+    enabled: boolean;
+    skillCount: number;
+    estimatedTokens: number;
+    isSelf: boolean;
+  }>;
   skills: CompactSkill[];
 }
 

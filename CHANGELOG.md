@@ -1,5 +1,20 @@
 # Changelog
 
+## [2.2.0] - 2026-12-30
+
+### Added
+- **Active Antigravity Plugin Skill Detection & Quick-Switch**: Discovers skills bundled inside enabled Antigravity plugins (`~/.gemini/config/plugins/*/skills/`) as active global skills (`mountMode: 'plugin'`), adds a 1-click plugin toggle rail and row switches backed by official `agy plugin enable/disable` (with `skill-bridge` self-lock protection).
+- **Single Native-Global Skill Toggle**: Toggle any loose native-global skill OFF directly from the Skills list (`app_toggle_native_skill`) to archive it cleanly into Vault with external-symlink protection.
+- **Token Probe Delete/Clear Controls**: Added `app_clear_token_probes` and UI controls to delete individual or all token probe records, plus automatic `cache_read_tokens` badge display.
+
+### Fixed & Hardened
+- **Prompt Cache Normalization in Token Probes**: `parseAgyJsonOutput` now computes true single-turn context size (`input_tokens + cache_read_tokens`), normalizes multi-turn sums via `transcript.jsonl`, removes `--mode plan` overhead during probes, rejects failed/anomalous (`< 2500`) CLI readings, and auto-purges legacy partial-cache outliers.
+- **Rotating JSON Backup Auto-Recovery**: Added `safeReadJsonWithBackup` across `state.json`, `token-probes.json`, `telemetry.json`, `autopilot.json`, and `hub-state.json` to quarantine corrupted JSON files and automatically restore from the latest `.bak`.
+- **Mounter Self-Healing**: Fixed `loadState()` dropping `descriptionOverrides` across subsequent mutations and added `reconcileGhostMounts()` to auto-prune externally deleted mount directories.
+- **Resilient GUI Plugin Detection**: Uses full binary path discovery + stale-while-error cache + `plugin.json` `"disabled"` fallback when GUI `PATH` lacks `agy`; enabled recursive `fs.watch` on macOS/Windows.
+- **Cold-Skill GC Native Archival & Hub Redirect-SSRF Guard**: `app_demote_cold_skills` now archives cold `native-global` skills into Vault; `previewRemoteSkill` validates every redirect hop against SSRF rules, rejects HTML login pages masquerading as `SKILL.md`, and auto-prunes dangling sync records.
+- **UI Crash & Race Guards**: Added root React `UiErrorBoundary` and monotonic `mutationSeqRef` ordering so background watcher refreshes never overwrite newer user toggles.
+
 ## [2.1.0] - 2026-12-26
 
 ### Changed

@@ -88,6 +88,7 @@ export const SkillBridgeApp: React.FC<AppProps> = ({ app, initialData, hostLocal
 
   const searchRef = useRef<HTMLInputElement | null>(null);
   const detailSeqRef = useRef(0);
+  const mutationSeqRef = useRef(0);
   const watcherRevRef = useRef<number>(initialData?.watcher?.revision ?? 1);
 
   const t = MESSAGES[locale];
@@ -130,9 +131,11 @@ export const SkillBridgeApp: React.FC<AppProps> = ({ app, initialData, hostLocal
 
   const refresh = useCallback(
     async (forceRefresh = true) => {
+      const seqAtStart = mutationSeqRef.current;
       setBusy(true);
       const hub = await callTool<HubData>('open_skill_hub', { forceRefresh });
-      if (hub) {
+      // Drop stale refresh responses if a user mutation completed while scan was in-flight
+      if (hub && mutationSeqRef.current === seqAtStart) {
         setData(hub);
         if (hub.watcher) watcherRevRef.current = hub.watcher.revision;
       }
@@ -198,9 +201,18 @@ export const SkillBridgeApp: React.FC<AppProps> = ({ app, initialData, hostLocal
 
   const toggleSkill = useCallback(
     async (skill: CompactSkill, forceHighRisk = false) => {
+      mutationSeqRef.current += 1;
       setBusy(true);
       const active = scope === 'global' ? skill.enabledGlobal : skill.enabledWorkspace;
-      if (forceHighRisk && !active) {
+      if (scope === 'global' && skill.mountMode === 'native-global' && active) {
+        const res = await callTool<{ hub?: HubData }>('app_toggle_native_skill', {
+          skillId: skill.id,
+        });
+        if (res?.hub) {
+          setData(res.hub);
+          notify(`${skill.name} → Vault`);
+        }
+      } else if (forceHighRisk && !active) {
         const res = await callTool<{ hub?: HubData }>('app_force_enable_high_risk', {
           scope,
           skillId: skill.id,
@@ -216,7 +228,24 @@ export const SkillBridgeApp: React.FC<AppProps> = ({ app, initialData, hostLocal
       }
       setBusy(false);
     },
-    [callTool, scope],
+    [callTool, notify, scope],
+  );
+
+  const togglePlugin = useCallback(
+    async (pluginName: string, enable: boolean) => {
+      mutationSeqRef.current += 1;
+      setBusy(true);
+      const res = await callTool<{ hub?: HubData }>('app_toggle_plugin', {
+        pluginName,
+        enable,
+      });
+      if (res?.hub) {
+        setData(res.hub);
+        notify(`${pluginName} ${enable ? 'ON' : 'OFF'}`);
+      }
+      setBusy(false);
+    },
+    [callTool, notify],
   );
 
   const borrowSkill = useCallback(
@@ -491,6 +520,26 @@ export const SkillBridgeApp: React.FC<AppProps> = ({ app, initialData, hostLocal
               )}
             </div>
 
+            {scope === 'global' && (data.plugins?.filter((p) => !p.isSelf).length ?? 0) > 0 && (
+              <div className="sb-filter-rail">
+                {data.plugins!
+                  .filter((p) => !p.isSelf)
+                  .map((p) => (
+                    <button
+                      key={p.name}
+                      className={`sb-chip ${p.enabled ? 'accent' : ''}`}
+                      disabled={busy}
+                      onClick={() => void togglePlugin(p.name, !p.enabled)}
+                      title={`${p.name} (${p.skillCount} · ~${p.estimatedTokens}t)`}
+                    >
+                      <span className={`sb-chip-dot ${p.enabled ? 'on' : ''}`} />
+                      <span>{p.name}</span>
+                      <span className="sb-chip-n">{p.skillCount}</span>
+                    </button>
+                  ))}
+              </div>
+            )}
+
             <VirtualSkillList
               skills={filteredSkills}
               scope={scope}
@@ -500,6 +549,7 @@ export const SkillBridgeApp: React.FC<AppProps> = ({ app, initialData, hostLocal
               onSelectIndex={setSelectedIdx}
               onOpenDetail={(id) => void openDetail(id)}
               onToggle={(sk, force) => void toggleSkill(sk, force)}
+              onTogglePlugin={(pluginName, enable) => void togglePlugin(pluginName, enable)}
               onBorrow={(sk) => void borrowSkill(sk)}
             />
           </>
@@ -628,9 +678,13 @@ export const SkillBridgeApp: React.FC<AppProps> = ({ app, initialData, hostLocal
             }}
             onOpenDetail={(id) => void openDetail(id)}
             onDemoteCold={async (skillIds) => {
+              mutationSeqRef.current += 1;
               setBusy(true);
-              const res = await callTool<{ hub?: HubData }>('app_demote_cold_skills', { skillIds, scope });
+              const res = await callTool<{ hub?: HubData; protectedNames?: string[]; totalDemoted?: number }>('app_demote_cold_skills', { skillIds, scope });
               if (res?.hub) setData(res.hub);
+              if (res?.protectedNames && res.protectedNames.length > 0) {
+                notify(`🔒 ${res.protectedNames.join(', ')}`);
+              }
               setBusy(false);
             }}
             onAddRoot={async (root) => {
@@ -664,6 +718,14 @@ export const SkillBridgeApp: React.FC<AppProps> = ({ app, initialData, hostLocal
               const res = await callTool<{ tokenProbes?: HubData['tokenProbes'] }>('app_measure_real_tokens', {});
               if (res?.tokenProbes) setData((d) => (d ? { ...d, tokenProbes: res.tokenProbes } : d));
               setMeasuringTokens(false);
+            }}
+            onClearProbes={async (measuredAt) => {
+              setBusy(true);
+              const res = await callTool<{ tokenProbes?: HubData['tokenProbes'] }>('app_clear_token_probes', {
+                ...(measuredAt ? { measuredAt } : {}),
+              });
+              if (res?.tokenProbes) setData((d) => (d ? { ...d, tokenProbes: res.tokenProbes } : d));
+              setBusy(false);
             }}
             onArchiveDir={async (targetDir) => {
               setBusy(true);
